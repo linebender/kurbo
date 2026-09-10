@@ -26,6 +26,7 @@ This release has an [MSRV][] of 1.85.
 
 - `stroke` now emits cap geometry for zero-length subpaths when round or square caps are selected. ([#597][] by [@waywardmonkeys][])
 - `dash` no longer emits spurious zero-length segments at exact dash boundaries and preserves intentional zero-length dashes. ([#597][] by [@waywardmonkeys][])
+- `common::solve_itp` no longer overflows or loops forever when the requested `epsilon` is below floating point resolution. Fixes hangs in `fit_to_bezpath_opt` and `ParamCurveArclen::inv_arclen` on some inputs. ([#609][] by [@raphlinus][])
 
 ## [0.13.1][] (2026-05-13)
 
@@ -327,6 +328,7 @@ Note: A changelog was not kept for or before this release
 [#585]: https://github.com/linebender/kurbo/pull/585
 [#591]: https://github.com/linebender/kurbo/pull/591
 [#597]: https://github.com/linebender/kurbo/pull/597
+[#609]: https://github.com/linebender/kurbo/pull/609
 [#628]: https://github.com/linebender/kurbo/pull/628
 
 [Unreleased]: https://github.com/linebender/kurbo/compare/v0.13.1...HEAD
