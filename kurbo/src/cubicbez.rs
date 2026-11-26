@@ -554,21 +554,18 @@ impl CubicBez {
             // The quadratic attains its minimum at `-3 a.m / (4 |m|^2)`, and
             // `|a + t m|^2` at `-a.m / |m|^2` if that is below 1, where its
             // value is `(|a|^2 |m|^2 - (a.m)^2) / |m|^2`, and otherwise at 1.
-            let (smallest, denominator) = if -a_m < m_m {
-                (a_a * m_m - a_m * a_m, m_m)
+            let ratio = a_m / m_m;
+            let smallest = if -a_m < m_m {
+                a_a - a_m * ratio
             } else {
-                (a_a + 2.0 * a_m + m_m, 1.0)
+                a_a + 2.0 * a_m + m_m
             };
-            // A lower bound on `|C'|^2 / 9` at the minimum, as a numerator and
-            // denominator.
-            let bound = 9.0 * a_m * a_m * smallest;
-            let denominator = 16.0 * m_m * m_m * denominator;
+            // A lower bound on `|C'|^2 / 9` at the minimum.
+            let bound = (9.0 / 16.0) * ratio * ratio * smallest;
             // `C'' / 6` is `a / 2` at the endpoint with the zero-length
             // handle, and `a / 2 + m` at the other.
             let c2 = (0.25 * a_a).max(0.25 * a_a + a_m + m_m);
-            return !(bound > sharp * c2 * denominator
-                && (bound > narrow * c2 * denominator
-                    || bound * bound > cusp * c2 * denominator * denominator));
+            return !(bound > sharp * c2 && (bound > narrow * c2 || bound * bound > cusp * c2));
         }
         let (q0_q0, q1_q1, q2_q2) = (q0.hypot2(), q1.hypot2(), q2.hypot2());
         let (q0_q1, q1_q2, q0_q2) = (q0.dot(q1), q1.dot(q2), q0.dot(q2));
