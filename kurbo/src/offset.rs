@@ -747,8 +747,8 @@ impl CubicOffset {
         // `D`, which is the same on both sides unless a handle was clamped,
         // so the second side usually finds the samples it needs.
         let mut cached: Option<(CubicBez, Samples)> = None;
-        for side in 0..2 {
-            if !sides[side] {
+        for (side, pending) in sides.iter_mut().enumerate() {
+            if !*pending {
                 continue;
             }
             let fit = self.fit(side, &seg, rec, linear_fit, &mut arc);
@@ -768,15 +768,15 @@ impl CubicOffset {
                 accepted = !self.overshoots_stub(side, rec, &fit.approx);
             }
             if !accepted && rec.cusp0[side] * rec.cusp1[side] < 0.0 {
-                sides[side] = false;
+                *pending = false;
                 self.split_at_cusp(side, rec, out);
             } else if accepted || at_limit {
                 count_unaccepted(accepted);
                 emit(out, side, &fit.approx);
-                sides[side] = false;
+                *pending = false;
             } else if let Some(u) = split {
                 if self.split_at_sample(side, rec, u, out) {
-                    sides[side] = false;
+                    *pending = false;
                 }
             }
         }
