@@ -22,6 +22,11 @@ This release has an [MSRV][] of 1.85.
 ## Changed
 - A new algorithm for `offset::offset_cubic`, and so for stroking: 2.8 times as fast on the strokes of the Ghostscript tiger at a tolerance of 1/32, with fewer misses near cusps. ([#628][] by [@raphlinus][], [@tomcur][] and [@LaurenzV][])
 
+## Fixed
+
+- `stroke` now emits cap geometry for zero-length subpaths when round or square caps are selected. ([#597][] by [@waywardmonkeys][])
+- `dash` no longer emits spurious zero-length segments at exact dash boundaries and preserves intentional zero-length dashes. ([#597][] by [@waywardmonkeys][])
+
 ## [0.13.1][] (2026-05-13)
 
 This release has an [MSRV][] of 1.85.
@@ -321,6 +326,7 @@ Note: A changelog was not kept for or before this release
 [#580]: https://github.com/linebender/kurbo/pull/580
 [#585]: https://github.com/linebender/kurbo/pull/585
 [#591]: https://github.com/linebender/kurbo/pull/591
+[#597]: https://github.com/linebender/kurbo/pull/597
 [#628]: https://github.com/linebender/kurbo/pull/628
 
 [Unreleased]: https://github.com/linebender/kurbo/compare/v0.13.1...HEAD
