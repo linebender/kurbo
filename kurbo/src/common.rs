@@ -713,7 +713,7 @@ pub(crate) fn solve_itp_fallible<E>(
 ) -> Result<(f64, f64), E> {
     // Protect against unreasonably small (unattainable) epsilon values.
     let magnitude = a.abs().max(b.abs());
-    let epsilon = epsilon.max(f64::EPSILON * magnitude).max(f64::MIN_POSITIVE);
+    let epsilon = epsilon.max(f64::EPSILON * magnitude).max(f64::from_bits(1));
     let n1_2 = (((b - a) / epsilon).log2().ceil() - 1.0).max(0.0) as usize;
     debug_assert!(n0 <= 10, "n0 has a maximum value of 10");
     let nmax = n0 + n1_2;
@@ -1121,6 +1121,16 @@ mod tests {
             let x = solve_itp(f_counted, 1., 2., epsilon, 1, 0.2, f(1.), f(2.));
             assert!(f(x).abs() < 1e-14);
         }
+    }
+
+    // The epsilon floor must not exceed what is attainable with subnormals.
+    #[test]
+    fn test_solve_itp_subnormal() {
+        let b = 1e-308;
+        let epsilon = 1e-320;
+        let f = |x: f64| x / b - 0.25;
+        let x = solve_itp(f, 0.0, b, epsilon, 1, 0.2 / b, f(0.0), f(b));
+        assert!((x - 0.25 * b).abs() <= epsilon);
     }
 
     #[test]
