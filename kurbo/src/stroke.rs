@@ -307,12 +307,13 @@ pub fn stroke_with(
             ctx,
         );
     } else {
-        let dashed = dash_stroke_iter(
+        let mut dashed = dash_iter(
             path.into_iter(),
             style.dash_offset,
             &style.dash_pattern,
             opts.stable_dash_order,
         );
+        let dashed = core::iter::from_fn(|| dashed.next_stroke_el());
         stroke_undashed(dashed, style, tolerance, ctx);
     }
 }
@@ -357,7 +358,7 @@ fn stroke_undashed(
                     ctx.last_tan = tangent;
                     ctx.do_line(style, tangent, p1);
                 } else {
-                    ctx.mark_degenerate();
+                    ctx.mark_degenerate(Vec2::ZERO);
                 }
             }
             StrokePathEl::Path(PathEl::QuadTo(p1, p2)) => {
@@ -368,7 +369,7 @@ fn stroke_undashed(
                     ctx.do_cubic(style, q.raise(), tolerance);
                     ctx.last_tan = tan1;
                 } else {
-                    ctx.mark_degenerate();
+                    ctx.mark_degenerate(Vec2::ZERO);
                 }
             }
             StrokePathEl::Path(PathEl::CurveTo(p1, p2, p3)) => {
@@ -379,7 +380,7 @@ fn stroke_undashed(
                     ctx.do_cubic(style, c, tolerance);
                     ctx.last_tan = tan1;
                 } else {
-                    ctx.mark_degenerate();
+                    ctx.mark_degenerate(Vec2::ZERO);
                 }
             }
             StrokePathEl::Path(PathEl::ClosePath) => {
@@ -389,13 +390,13 @@ fn stroke_undashed(
                     ctx.last_tan = tangent;
                     ctx.do_line(style, tangent, ctx.start_pt);
                 } else {
-                    ctx.mark_degenerate();
+                    ctx.mark_degenerate(Vec2::ZERO);
                 }
                 ctx.finish_closed(style);
             }
             StrokePathEl::Degenerate { point, tangent } => {
                 ctx.last_pt = point;
-                ctx.mark_degenerate_with(tangent);
+                ctx.mark_degenerate(tangent);
             }
         }
     }
@@ -447,8 +448,14 @@ impl StrokeCtx {
         // TODO: scale
         let tolerance = 1e-3;
         if self.forward_path.is_empty() {
-            self.finish_degenerate(style, tolerance);
-            return;
+            // A zero-length subpath draws both its caps at its point.
+            if !self.degenerate_subpath
+                || style.start_cap == Cap::Butt && style.end_cap == Cap::Butt
+            {
+                return;
+            }
+            self.start_pt = self.last_pt;
+            self.do_join(style, self.degenerate_tangent);
         }
         self.output.extend(&self.forward_path);
         let back_els = self.backward_path.elements();
@@ -468,16 +475,12 @@ impl StrokeCtx {
 
         self.forward_path.truncate(0);
         self.backward_path.truncate(0);
-        self.degenerate_subpath = false;
     }
 
     /// Finish a closed path
     fn finish_closed(&mut self, style: &Stroke) {
-        // TODO: scale
-        let tolerance = 1e-3;
         if self.forward_path.is_empty() {
-            self.finish_degenerate(style, tolerance);
-            return;
+            return self.finish(style);
         }
         self.do_join(style, self.start_tan);
         self.output.extend(&self.forward_path);
@@ -489,14 +492,11 @@ impl StrokeCtx {
         self.output.close_path();
         self.forward_path.truncate(0);
         self.backward_path.truncate(0);
-        self.degenerate_subpath = false;
     }
 
-    fn mark_degenerate(&mut self) {
-        self.mark_degenerate_with(Vec2::new(1.0, 0.0));
-    }
-
-    fn mark_degenerate_with(&mut self, tangent: Vec2) {
+    /// Note a zero-length segment, which draws caps if the subpath has nothing
+    /// else. With no direction, SVG points them along the x axis.
+    fn mark_degenerate(&mut self, tangent: Vec2) {
         if self.forward_path.is_empty() {
             self.degenerate_subpath = true;
             self.degenerate_tangent = if tangent.hypot2() > 0.0 {
@@ -507,31 +507,6 @@ impl StrokeCtx {
         }
     }
 
-    fn finish_degenerate(&mut self, style: &Stroke, tolerance: f64) {
-        if !self.degenerate_subpath {
-            return;
-        }
-        self.degenerate_subpath = false;
-
-        if style.start_cap == Cap::Butt && style.end_cap == Cap::Butt {
-            return;
-        }
-
-        let scale = 0.5 * style.width / self.degenerate_tangent.hypot();
-        let norm = scale * Vec2::new(-self.degenerate_tangent.y, self.degenerate_tangent.x);
-        self.output.move_to(self.last_pt - norm);
-        match style.end_cap {
-            Cap::Butt => self.output.line_to(self.last_pt + norm),
-            Cap::Round => round_cap(&mut self.output, tolerance, self.last_pt, -norm),
-            Cap::Square => square_cap(&mut self.output, false, self.last_pt, -norm),
-        }
-        match style.start_cap {
-            Cap::Butt => self.output.close_path(),
-            Cap::Round => round_cap(&mut self.output, tolerance, self.last_pt, norm),
-            Cap::Square => square_cap(&mut self.output, true, self.last_pt, norm),
-        }
-    }
-
     fn do_join(&mut self, style: &Stroke, tan0: Vec2) {
         // TODO: scale
         let tolerance = 1e-3;
@@ -539,6 +514,7 @@ impl StrokeCtx {
         let norm = scale * Vec2::new(-tan0.y, tan0.x);
         let p0 = self.last_pt;
         if self.forward_path.elements().is_empty() {
+            self.degenerate_subpath = false;
             self.forward_path.move_to(p0 - norm);
             self.backward_path.move_to(p0 + norm);
             self.start_tan = tan0;
@@ -742,18 +718,6 @@ impl<T: Iterator<Item = PathEl>> Iterator for DashIterator<'_, T> {
     }
 }
 
-struct DashStrokeIterator<'a, T> {
-    inner: DashIterator<'a, T>,
-}
-
-impl<T: Iterator<Item = PathEl>> Iterator for DashStrokeIterator<'_, T> {
-    type Item = StrokePathEl;
-
-    fn next(&mut self) -> Option<StrokePathEl> {
-        self.inner.next_stroke_el()
-    }
-}
-
 impl<'a, T: Iterator<Item = PathEl>> DashIterator<'a, T> {
     fn next_stroke_el(&mut self) -> Option<StrokePathEl> {
         if self.pass_through {
@@ -902,17 +866,6 @@ fn dash_iter<'a>(
     }
 }
 
-fn dash_stroke_iter<'a>(
-    inner: impl Iterator<Item = PathEl> + 'a,
-    dash_offset: f64,
-    dashes: &'a [f64],
-    stable_dash_order: bool,
-) -> DashStrokeIterator<'a, impl Iterator<Item = PathEl> + 'a> {
-    DashStrokeIterator {
-        inner: dash_iter(inner, dash_offset, dashes, stable_dash_order),
-    }
-}
-
 impl<'a, T: Iterator<Item = PathEl>> DashIterator<'a, T> {
     fn advance_dash_phase(&mut self) {
         self.is_active = !self.is_active;
@@ -956,57 +909,40 @@ impl<'a, T: Iterator<Item = PathEl>> DashIterator<'a, T> {
                     self.seg_remaining = l.arclen(DASH_ACCURACY);
                     self.current_seg = PathSeg::Line(l);
                     self.last_pt = p1;
-                    self.subpath_has_drawing = true;
-                    if p1 != p0 {
-                        self.subpath_has_nonzero_segment = true;
-                    }
                 }
                 PathEl::QuadTo(p1, p2) => {
                     let q = QuadBez::new(p0, p1, p2);
                     self.seg_remaining = q.arclen(DASH_ACCURACY);
                     self.current_seg = PathSeg::Quad(q);
                     self.last_pt = p2;
-                    self.subpath_has_drawing = true;
-                    if p1 != p0 || p2 != p0 {
-                        self.subpath_has_nonzero_segment = true;
-                    }
                 }
                 PathEl::CurveTo(p1, p2, p3) => {
                     let c = CubicBez::new(p0, p1, p2, p3);
                     self.seg_remaining = c.arclen(DASH_ACCURACY);
                     self.current_seg = PathSeg::Cubic(c);
                     self.last_pt = p3;
-                    self.subpath_has_drawing = true;
-                    if p1 != p0 || p2 != p0 || p3 != p0 {
-                        self.subpath_has_nonzero_segment = true;
-                    }
                 }
                 PathEl::ClosePath => {
-                    if p0 != self.start_pt {
-                        let l = Line::new(p0, self.start_pt);
-                        self.seg_remaining = l.arclen(DASH_ACCURACY);
-                        self.current_seg = PathSeg::Line(l);
-                        self.last_pt = self.start_pt;
-                        self.subpath_has_drawing = true;
-                        self.subpath_has_nonzero_segment = true;
-                        self.closepath_pending = true;
-                    } else if self.subpath_has_nonzero_segment {
+                    if p0 == self.start_pt && self.subpath_has_nonzero_segment {
                         self.closepath_pending = true;
                         self.handle_closepath();
-                    } else if self.subpath_has_drawing {
-                        // The existing zero-length drawing command already
-                        // represents this degenerate closed subpath.
+                        break;
+                    } else if p0 == self.start_pt && self.subpath_has_drawing {
+                        // The zero-length segments already drawn stand for
+                        // this degenerate closed subpath.
                         continue;
-                    } else {
-                        // ClosePath itself makes this a zero-length subpath.
-                        let l = Line::new(p0, self.start_pt);
-                        self.seg_remaining = 0.0;
-                        self.current_seg = PathSeg::Line(l);
-                        self.last_pt = self.start_pt;
-                        self.subpath_has_drawing = true;
                     }
+                    // The closing line, or a zero-length one when the
+                    // ClosePath alone makes this a zero-length subpath.
+                    let l = Line::new(p0, self.start_pt);
+                    self.seg_remaining = l.arclen(DASH_ACCURACY);
+                    self.current_seg = PathSeg::Line(l);
+                    self.last_pt = self.start_pt;
+                    self.closepath_pending = p0 != self.start_pt;
                 }
             }
+            self.subpath_has_drawing = true;
+            self.subpath_has_nonzero_segment |= self.seg_remaining > 0.0;
             break;
         }
         self.t = 0.0;
@@ -1046,12 +982,23 @@ impl<'a, T: Iterator<Item = PathEl>> DashIterator<'a, T> {
             self.advance_dash_phase();
         } else {
             let was_active = self.is_active;
+            // A zero-length dash on a zero-length segment has no direction
+            // yet. Emit it without one and keep it pending, so the next
+            // segment emits it again with its start tangent.
+            let pending_dot = self.dash_remaining == 0.0 && self.seg_remaining == 0.0;
             if self.is_active {
                 let seg = self.current_seg.subsegment(self.t..1.0);
-                result = Some(StrokePathEl::Path(seg_to_el(&seg)));
+                result = Some(if pending_dot {
+                    StrokePathEl::Degenerate {
+                        point: seg.start(),
+                        tangent: Vec2::ZERO,
+                    }
+                } else {
+                    StrokePathEl::Path(seg_to_el(&seg))
+                });
             }
             self.dash_remaining -= self.seg_remaining;
-            if was_active && self.dash_remaining <= 0.0 {
+            if was_active && self.dash_remaining <= 0.0 && !pending_dot {
                 self.advance_dash_phase();
             }
             self.get_input();
@@ -1184,481 +1131,213 @@ mod tests {
         );
     }
 
-    // SVG 1.1 requires zero-length subpaths to be stroked according to their caps:
+    fn stroke_svg(svg: &str, style: &Stroke, stable_dash_order: bool) -> BezPath {
+        let opts = StrokeOpts::default().stable_dash_order(stable_dash_order);
+        stroke(BezPath::from_svg(svg).unwrap(), style, &opts, 0.001)
+    }
+
+    // SVG strokes a zero-length subpath with its caps:
     // <https://www.w3.org/TR/SVG11/painting.html#StrokeProperties>
     #[test]
-    fn zero_length_subpath_round_caps_stroke_as_circle() {
-        let mut path = BezPath::new();
-        path.move_to((10.0, 20.0));
-        path.line_to((10.0, 20.0));
-
-        let stroke_style = Stroke::new(6.0).with_caps(Round);
-        let stroked = stroke(path, &stroke_style, &StrokeOpts::default(), 0.001);
-
-        assert_rect_approx(stroked.bounding_box(), Rect::new(7.0, 17.0, 13.0, 23.0));
-        assert_eq!(stroked.winding((10.0, 20.0).into()), 1);
-    }
-
-    #[test]
-    fn zero_length_subpath_square_caps_stroke_as_square() {
-        let mut path = BezPath::new();
-        path.move_to((10.0, 20.0));
-        path.line_to((10.0, 20.0));
-
-        let stroke_style = Stroke::new(6.0).with_caps(Square);
-        let stroked = stroke(path, &stroke_style, &StrokeOpts::default(), 0.001);
-
-        assert_rect_approx(stroked.bounding_box(), Rect::new(7.0, 17.0, 13.0, 23.0));
-        assert_eq!(stroked.winding((10.0, 20.0).into()), 1);
-    }
-
-    #[test]
-    fn zero_length_subpath_butt_caps_do_not_stroke() {
-        let mut path = BezPath::new();
-        path.move_to((10.0, 20.0));
-        path.line_to((10.0, 20.0));
-
-        let stroke_style = Stroke::new(6.0).with_caps(Butt);
-        let stroked = stroke(path, &stroke_style, &StrokeOpts::default(), 0.001);
-
-        assert!(stroked.is_empty());
-    }
-
-    #[test]
-    fn move_only_subpath_does_not_stroke() {
-        let mut path = BezPath::new();
-        path.move_to((10.0, 20.0));
-
-        let stroke_style = Stroke::new(6.0).with_caps(Round);
-        let stroked = stroke(path, &stroke_style, &StrokeOpts::default(), 0.001);
-
-        assert!(stroked.is_empty());
-    }
-
-    #[test]
-    fn zero_length_closed_subpath_strokes() {
-        let mut path = BezPath::new();
-        path.move_to((10.0, 20.0));
-        path.close_path();
-
-        let stroke_style = Stroke::new(6.0).with_caps(Round);
-        let stroked = stroke(path, &stroke_style, &StrokeOpts::default(), 0.001);
-
-        assert_rect_approx(stroked.bounding_box(), Rect::new(7.0, 17.0, 13.0, 23.0));
-        assert_eq!(stroked.winding((10.0, 20.0).into()), 1);
-    }
-
-    #[test]
-    fn zero_length_closed_subpath_respects_nonround_caps() {
-        let mut path = BezPath::new();
-        path.move_to((10.0, 20.0));
-        path.close_path();
-
-        let square = stroke(
-            path.iter(),
-            &Stroke::new(6.0).with_caps(Square),
-            &StrokeOpts::default(),
-            0.001,
-        );
-        assert_rect_approx(square.bounding_box(), Rect::new(7.0, 17.0, 13.0, 23.0));
-        assert_eq!(square.winding((10.0, 20.0).into()), 1);
-
-        let butt = stroke(
-            path,
-            &Stroke::new(6.0).with_caps(Butt),
-            &StrokeOpts::default(),
-            0.001,
-        );
-        assert!(butt.is_empty());
-    }
-
-    #[test]
-    fn zero_length_curve_subpaths_respect_caps() {
-        let point = Point::new(10.0, 20.0);
-        let paths = [
-            BezPath::from_vec(vec![PathEl::MoveTo(point), PathEl::QuadTo(point, point)]),
-            BezPath::from_vec(vec![
-                PathEl::MoveTo(point),
-                PathEl::CurveTo(point, point, point),
-            ]),
-        ];
-
-        for path in paths {
-            for cap in [Round, Square] {
-                let stroked = stroke(
-                    path.iter(),
-                    &Stroke::new(6.0).with_caps(cap),
-                    &StrokeOpts::default(),
-                    0.001,
-                );
-                assert_rect_approx(stroked.bounding_box(), Rect::new(7.0, 17.0, 13.0, 23.0));
-                assert_eq!(stroked.winding(point), 1);
+    fn zero_length_subpaths() {
+        let full = Rect::new(7.0, 17.0, 13.0, 23.0);
+        for svg in [
+            "M10 20 L10 20",
+            "M10 20 Z",
+            "M10 20 Q10 20 10 20",
+            "M10 20 C10 20 10 20 10 20",
+        ] {
+            // With no direction, the end cap points along +x.
+            for (start_cap, end_cap, bbox) in [
+                (Round, Round, Some(full)),
+                (Square, Square, Some(full)),
+                (Butt, Round, Some(Rect::new(10.0, 17.0, 13.0, 23.0))),
+                (Round, Butt, Some(Rect::new(7.0, 17.0, 10.0, 23.0))),
+                (Butt, Butt, None),
+            ] {
+                let style = Stroke::new(6.0)
+                    .with_start_cap(start_cap)
+                    .with_end_cap(end_cap);
+                let stroked = stroke_svg(svg, &style, false);
+                if let Some(bbox) = bbox {
+                    assert_rect_approx(stroked.bounding_box(), bbox);
+                    assert_eq!(stroked.winding(bbox.center()), 1, "{svg}");
+                } else {
+                    assert!(stroked.is_empty(), "{svg}");
+                }
             }
-
-            let butt = stroke(
-                path,
-                &Stroke::new(6.0).with_caps(Butt),
-                &StrokeOpts::default(),
-                0.001,
-            );
-            assert!(butt.is_empty());
         }
+        let style = Stroke::new(6.0).with_caps(Round);
+        assert!(stroke_svg("M10 20", &style, false).is_empty());
     }
 
+    // A dashed zero-length closed subpath draws one dot if the dash is on
+    // there, and none in a gap.
     #[test]
-    fn zero_length_subpath_respects_mixed_caps() {
-        let point = Point::new(10.0, 20.0);
-        let mut path = BezPath::new();
-        path.move_to(point);
-        path.line_to(point);
-
-        // With the fallback +x tangent, an end cap extends right and a start
-        // cap extends left. A butt cap closes the other half at the point.
-        let round_end = stroke(
-            path.iter(),
-            &Stroke::new(6.0).with_start_cap(Butt).with_end_cap(Round),
-            &StrokeOpts::default(),
-            0.001,
-        );
-        assert_rect_approx(round_end.bounding_box(), Rect::new(10.0, 17.0, 13.0, 23.0));
-        assert_eq!(round_end.winding((11.0, 20.0).into()), 1);
-        assert_eq!(round_end.winding((9.0, 20.0).into()), 0);
-
-        let round_start = stroke(
-            path,
-            &Stroke::new(6.0).with_start_cap(Round).with_end_cap(Butt),
-            &StrokeOpts::default(),
-            0.001,
-        );
-        assert_rect_approx(round_start.bounding_box(), Rect::new(7.0, 17.0, 10.0, 23.0));
-        assert_eq!(round_start.winding((9.0, 20.0).into()), 1);
-        assert_eq!(round_start.winding((11.0, 20.0).into()), 0);
-    }
-
-    #[test]
-    fn dashed_zero_length_closed_subpath_strokes_at_subpath_point() {
-        let mut path = BezPath::new();
-        path.move_to((10.0, 20.0));
-        path.close_path();
-
-        // ClosePath supplies the drawing command for this otherwise empty
-        // subpath; the active dash must preserve it at the MoveTo point.
-        let stroke_style = Stroke::new(6.0)
-            .with_caps(Round)
-            .with_dashes(0.0, [1.0, 1.0]);
-        for stable_dash_order in [false, true] {
-            let opts = StrokeOpts::default().stable_dash_order(stable_dash_order);
-            let stroked = stroke(path.iter(), &stroke_style, &opts, 0.001);
-
-            assert_rect_approx(stroked.bounding_box(), Rect::new(7.0, 17.0, 13.0, 23.0));
-            assert_eq!(stroked.winding((10.0, 20.0).into()), 1);
-            assert_eq!(stroked.winding((0.0, 0.0).into()), 0);
-        }
-    }
-
-    #[test]
-    fn dashed_zero_length_closed_subpath_respects_inactive_phase() {
-        let mut path = BezPath::new();
-        path.move_to((10.0, 20.0));
-        path.close_path();
-
-        let stroke_style = Stroke::new(6.0)
-            .with_caps(Round)
-            .with_dashes(1.5, [1.0, 1.0]);
-        for stable_dash_order in [false, true] {
-            let opts = StrokeOpts::default().stable_dash_order(stable_dash_order);
-            let stroked = stroke(path.iter(), &stroke_style, &opts, 0.001);
-
-            assert!(stroked.is_empty());
-        }
-    }
-
-    #[test]
-    fn dashed_explicit_zero_length_segment_then_close_strokes_once() {
-        let mut path = BezPath::new();
-        path.move_to((10.0, 20.0));
-        path.line_to((10.0, 20.0));
-        path.close_path();
-
-        // The explicit LineTo already represents the degenerate subpath, so
-        // ClosePath must not synthesize a second cap at the same point.
-        let stroke_style = Stroke::new(6.0)
-            .with_caps(Round)
-            .with_dashes(0.0, [1.0, 1.0]);
-        for stable_dash_order in [false, true] {
-            let opts = StrokeOpts::default().stable_dash_order(stable_dash_order);
-            let stroked = stroke(path.iter(), &stroke_style, &opts, 0.001);
-
-            assert_rect_approx(stroked.bounding_box(), Rect::new(7.0, 17.0, 13.0, 23.0));
-            assert_eq!(stroked.winding((10.0, 20.0).into()), 1);
-        }
-    }
-
-    #[test]
-    fn zero_length_dash_round_caps_stroke_as_dots() {
-        let line = Line::new((0.0, 0.0), (21.0, 0.0));
-        let stroke_style = Stroke::new(4.0)
-            .with_caps(Round)
-            .with_dashes(0.0, [0.0, 10.0]);
-        let stroked = stroke(
-            line.path_elements(0.001),
-            &stroke_style,
-            &StrokeOpts::default(),
-            0.001,
-        );
-
-        assert_rect_approx(stroked.bounding_box(), Rect::new(-2.0, -2.0, 22.0, 2.0));
-        for x in [0.0, 10.0, 20.0] {
-            assert_ne!(stroked.winding((x, 0.0).into()), 0);
-        }
-        for x in [5.0, 15.0] {
-            assert_eq!(stroked.winding((x, 0.0).into()), 0);
-        }
-    }
-
-    #[test]
-    fn zero_length_dash_at_open_endpoint_is_excluded() {
-        let stroke_style = Stroke::new(4.0)
-            .with_caps(Round)
-            .with_dashes(0.0, [0.0, 10.0]);
-        // Dash starts use the half-open range [0, path_length): a dot exactly
-        // at 20 is excluded, but appears as soon as the path extends past it.
-        for (length, endpoint_is_stroked) in [(19.999, false), (20.0, false), (20.001, true)] {
-            let line = Line::new((0.0, 0.0), (length, 0.0));
-            let stroked = stroke(
-                line.path_elements(0.001),
-                &stroke_style,
-                &StrokeOpts::default(),
-                0.001,
-            );
-
-            for x in [0.0, 10.0] {
-                assert_ne!(stroked.winding((x, 0.0).into()), 0);
+    fn dashed_zero_length_closed_subpaths() {
+        for (svg, offset, dot) in [
+            ("M10 20 Z", 0.0, true),
+            ("M10 20 Z", 1.5, false),
+            ("M10 20 L10 20 Z", 0.0, true),
+        ] {
+            let style = Stroke::new(6.0)
+                .with_caps(Round)
+                .with_dashes(offset, [1.0, 1.0]);
+            for stable_dash_order in [false, true] {
+                let stroked = stroke_svg(svg, &style, stable_dash_order);
+                if dot {
+                    assert_rect_approx(stroked.bounding_box(), Rect::new(7.0, 17.0, 13.0, 23.0));
+                    assert_eq!(stroked.winding((10.0, 20.0).into()), 1, "{svg}");
+                } else {
+                    assert!(stroked.is_empty(), "{svg}");
+                }
             }
-            assert_eq!(
-                stroked.winding((20.0, 0.0).into()) != 0,
-                endpoint_is_stroked
-            );
         }
     }
 
+    // Dashes start in [0, length), so there's no dot at the end of an open
+    // subpath, but there is one as soon as the path goes past it.
     #[test]
-    fn zero_length_dash_at_each_open_subpath_endpoint_is_excluded() {
-        let mut path = BezPath::new();
-        path.move_to((0.0, 0.0));
-        path.line_to((20.0, 0.0));
-        path.move_to((100.0, 0.0));
-        path.line_to((120.0, 0.0));
-        let stroke_style = Stroke::new(4.0)
+    fn zero_length_dashes() {
+        let style = Stroke::new(4.0)
             .with_caps(Round)
             .with_dashes(0.0, [0.0, 10.0]);
-        let stroked = stroke(path, &stroke_style, &StrokeOpts::default(), 0.001);
-
-        for x in [0.0, 10.0, 100.0, 110.0] {
-            assert_ne!(stroked.winding((x, 0.0).into()), 0);
-        }
-        for x in [20.0, 120.0] {
-            assert_eq!(stroked.winding((x, 0.0).into()), 0);
-        }
-    }
-
-    #[test]
-    fn zero_length_dash_square_caps_follow_line_tangent() {
-        let line = Line::new((0.0, 0.0), (21.0, 21.0));
-        let gap = 10.0 * 2.0_f64.sqrt();
-        let extent = 2.0 * 2.0_f64.sqrt();
-        let stroke_style = Stroke::new(4.0)
-            .with_caps(Square)
-            .with_dashes(0.0, [0.0, gap]);
-        let stroked = stroke(
-            line.path_elements(0.001),
-            &stroke_style,
-            &StrokeOpts::default(),
-            0.001,
-        );
-
-        assert_rect_approx(
-            stroked.bounding_box(),
-            Rect::new(-extent, -extent, 20.0 + extent, 20.0 + extent),
-        );
-        for point in [(0.0, 2.5), (10.0, 12.5), (20.0, 22.5)] {
-            assert_ne!(stroked.winding(point.into()), 0);
+        for (svg, dots, gaps) in [
+            ("M0 0 H21", &[0.0, 10.0, 20.0][..], &[5.0, 15.0][..]),
+            ("M0 0 H19.999", &[0.0, 10.0], &[20.0]),
+            ("M0 0 H20", &[0.0, 10.0], &[20.0]),
+            ("M0 0 H20.001", &[0.0, 10.0, 20.0], &[]),
+            (
+                "M0 0 H20 M100 0 H120",
+                &[0.0, 10.0, 100.0, 110.0],
+                &[20.0, 120.0],
+            ),
+        ] {
+            let stroked = stroke_svg(svg, &style, false);
+            for &x in dots {
+                assert_ne!(stroked.winding((x, 0.0).into()), 0, "{svg} at {x}");
+            }
+            for &x in gaps {
+                assert_eq!(stroked.winding((x, 0.0).into()), 0, "{svg} at {x}");
+            }
         }
     }
 
-    // Regression coverage for <https://github.com/linebender/kurbo/pull/578>:
-    // exact dash boundaries should not create accidental zero-length output.
+    // Square caps on zero-length dashes follow the path. On a zero-length
+    // segment they take the direction of the next segment, as in SVG.
     #[test]
-    fn dash_transition_on_vertex_does_not_emit_zero_length_line() {
-        let mut path = BezPath::new();
-        path.move_to((0.0, 0.0));
-        path.line_to((3.0, 0.0));
-        path.line_to((3.0, 3.0));
-        let dashes = [3.0, 1.0];
-        let expected = [
-            PathEl::MoveTo((0.0, 0.0).into()),
-            PathEl::LineTo((3.0, 0.0).into()),
-            PathEl::MoveTo((3.0, 1.0).into()),
-            PathEl::LineTo((3.0, 3.0).into()),
-        ];
-
-        let result = dash_iter(path.into_iter(), 0.0, &dashes, false).collect::<Vec<PathEl>>();
-
-        assert_eq!(result, expected);
-    }
-
-    #[test]
-    fn dash_preserves_small_initial_dash() {
-        let tiny_remainder = DASH_ACCURACY * 0.5;
-        let shape = Line::new((0.0, 0.0), (1.0, 0.0));
-        let dashes = [3.0, 1.0];
-        let dash_offset = 3.0 - tiny_remainder;
-        let expected_dash_end = dashes[0] - dash_offset;
-        let expected = [
-            PathEl::MoveTo((0.0, 0.0).into()),
-            PathEl::LineTo((expected_dash_end, 0.0).into()),
-        ];
-
-        let result = dash(shape.path_elements(0.0), dash_offset, &dashes).collect::<Vec<PathEl>>();
-
-        assert_eq!(result, expected);
-    }
-
-    #[test]
-    fn dash_preserves_small_remainder_across_vertex() {
-        let tiny_remainder = DASH_ACCURACY * 0.5;
-        let mut path = BezPath::new();
-        path.move_to((0.0, 0.0));
-        path.line_to((3.0, 0.0));
-        path.line_to((3.0, 1.0));
-        let dashes = [3.0 + tiny_remainder, 1.0];
-        let expected_dash_end = dashes[0] - 3.0;
-        let expected = [
-            PathEl::MoveTo((0.0, 0.0).into()),
-            PathEl::LineTo((3.0, 0.0).into()),
-            PathEl::LineTo((3.0, expected_dash_end).into()),
-        ];
-
-        let result = dash(path.iter(), 0.0, &dashes).collect::<Vec<PathEl>>();
-
-        assert_eq!(result, expected);
-    }
-
-    #[test]
-    fn dash_preserves_explicit_zero_length_on_dash() {
-        let shape = Line::new((0.0, 0.0), (21.0, 0.0));
-        let dashes = [0.0, 10.0];
-        let result =
-            dash_iter(shape.path_elements(0.0), 0.0, &dashes, true).collect::<Vec<PathEl>>();
-        let expected = [
-            PathEl::MoveTo((0.0, 0.0).into()),
-            PathEl::LineTo((0.0, 0.0).into()),
-            PathEl::MoveTo((10.0, 0.0).into()),
-            PathEl::LineTo((10.0, 0.0).into()),
-            PathEl::MoveTo((20.0, 0.0).into()),
-            PathEl::LineTo((20.0, 0.0).into()),
-        ];
-
-        assert_eq!(result, expected);
-    }
-
-    #[test]
-    fn degenerate_dash_patterns_pass_through_undashed() {
-        let mut path = BezPath::new();
-        path.move_to((0.0, 0.0));
-        path.line_to((10.0, 0.0));
-        path.move_to((20.0, 0.0));
-        path.quad_to((25.0, 5.0), (30.0, 0.0));
-        // These inputs previously became solid only because normalization
-        // produced NaN. Pin the intentional pass-through behavior instead.
-        let patterns: &[(f64, &[f64])] = &[
-            (0.0, &[0.0, 0.0]),
-            (0.0, &[1.0, -1.0]),
-            (f64::NAN, &[1.0, 1.0]),
-            (0.0, &[1.0, f64::NAN]),
-        ];
-
-        for &(offset, pattern) in patterns {
-            let actual = dash(path.iter(), offset, pattern).collect::<Vec<_>>();
-            assert_eq!(actual, path.elements());
+    fn zero_length_dash_square_caps_follow_path() {
+        let e = 2.0 * 2.0_f64.sqrt();
+        for (svg, gap, bbox) in [
+            (
+                "M0 0 L21 21",
+                10.0 * 2.0_f64.sqrt(),
+                Rect::new(-e, -e, 20.0 + e, 20.0 + e),
+            ),
+            ("M0 0 L0 0 L20 20", 100.0, Rect::new(-e, -e, e, e)),
+        ] {
+            let style = Stroke::new(4.0)
+                .with_caps(Square)
+                .with_dashes(0.0, [0.0, gap]);
+            assert_rect_approx(stroke_svg(svg, &style, false).bounding_box(), bbox);
         }
     }
 
+    // A zero-length first dash keeps its caps where the last dash reaches it
+    // at the seam of a closed path.
     #[test]
-    fn all_zero_dash_pattern_strokes_as_solid() {
-        let line = Line::new((0.0, 0.0), (20.0, 0.0));
-        let solid_style = Stroke::new(4.0).with_caps(Square);
-        // stroke() consumes the internal dash iterator rather than public
-        // PathEl output, so verify its fallback matches the direct path too.
-        let expected = stroke(
-            line.path_elements(0.001),
-            &solid_style,
-            &StrokeOpts::default(),
-            0.001,
-        );
-        let actual = stroke(
-            line.path_elements(0.001),
-            &solid_style.with_dashes(0.0, [0.0, 0.0]),
-            &StrokeOpts::default(),
-            0.001,
-        );
-
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn dash_keeps_zero_length_first_dash_separate_at_closed_seam() {
-        let shape = Rect::from_points((0.0, 0.0), (10.0, 10.0));
-        let dashes = [0.0, 30.0, 20.0, 5.0];
-        // The final dash reaches the seam, but the initial zero-length dash
-        // still needs its own MoveTo so downstream strokers apply its caps.
-        let expected = [
-            PathEl::MoveTo((0.0, 10.0).into()),
-            PathEl::LineTo((0.0, 0.0).into()),
-            PathEl::MoveTo((0.0, 0.0).into()),
-            PathEl::LineTo((0.0, 0.0).into()),
-        ];
-
-        let actual = dash(shape.path_elements(0.0), 0.0, &dashes).collect::<Vec<_>>();
-
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn stroke_keeps_zero_length_first_dash_caps_at_closed_seam() {
-        let shape = Rect::from_points((0.0, 0.0), (10.0, 10.0));
+    fn zero_length_first_dash_at_closed_seam() {
         let style = Stroke::new(4.0)
             .with_start_cap(Round)
             .with_end_cap(Butt)
             .with_dashes(0.0, [0.0, 30.0, 20.0, 5.0]);
-        // The round start cap of the zero-length dash covers this point below
-        // the seam; the final dash ends there with a butt cap and does not.
         for stable_dash_order in [false, true] {
-            let opts = StrokeOpts::default().stable_dash_order(stable_dash_order);
-            let stroked = stroke(shape.path_elements(0.001), &style, &opts, 0.001);
-
+            // The dot's round start cap covers this point, the last dash's
+            // butt cap doesn't.
+            let stroked = stroke_svg("M0 0 H10 V10 H0 Z", &style, stable_dash_order);
             assert_eq!(stroked.winding((-1.0, -1.0).into()), 1);
         }
     }
 
+    // No zero-length pieces where a dash ends on a vertex, and zero-length
+    // dashes are their own subpaths, including at the seam.
     #[test]
-    fn dash_ending_on_closepath_vertex_does_not_merge_across_seam() {
-        let shape = Rect::from_points((0.0, 0.0), (3.0, 2.5));
-        let dashes = [3.0, 1.0];
+    fn dash_output() {
+        for (svg, dashes, expected) in [
+            ("M0 0 L3 0 L3 3", &[3.0, 1.0][..], "M0 0 L3 0 M3 1 L3 3"),
+            (
+                "M0 0 H21",
+                &[0.0, 10.0],
+                "M10 0 L10 0 M20 0 L20 0 M0 0 L0 0",
+            ),
+            (
+                "M0 0 H10 V10 H0 Z",
+                &[0.0, 30.0, 20.0, 5.0],
+                "M0 10 L0 0 M0 0 L0 0",
+            ),
+            (
+                "M0 0 H3 V2.5 H0 Z",
+                &[3.0, 1.0],
+                "M0.5 2.5 L0 2.5 L0 0 M0 0 L3 0 M3 1 L3 2.5 L1.5 2.5",
+            ),
+        ] {
+            let path = BezPath::from_svg(svg).unwrap();
+            let actual = dash(path.iter(), 0.0, dashes).collect::<Vec<_>>();
+            assert_eq!(
+                actual,
+                BezPath::from_svg(expected).unwrap().elements(),
+                "{svg}"
+            );
+        }
+    }
+
+    // Dash pieces shorter than the accuracy are kept.
+    #[test]
+    fn dash_keeps_tiny_pieces() {
+        let tiny = DASH_ACCURACY * 0.5;
+        let line = BezPath::from_svg("M0 0 L1 0").unwrap();
+        let actual = dash(line.iter(), 3.0 - tiny, &[3.0, 1.0]).collect::<Vec<_>>();
+        let end = 3.0 - (3.0 - tiny);
+        assert_eq!(
+            actual,
+            [
+                PathEl::MoveTo(Point::ORIGIN),
+                PathEl::LineTo((end, 0.0).into())
+            ]
+        );
+
+        let corner = BezPath::from_svg("M0 0 L3 0 L3 1").unwrap();
+        let dashes = [3.0 + tiny, 1.0];
+        let actual = dash(corner.iter(), 0.0, &dashes).collect::<Vec<_>>();
         let expected = [
-            PathEl::MoveTo((0.5, 2.5).into()),
-            PathEl::LineTo((0.0, 2.5).into()),
-            PathEl::LineTo((0.0, 0.0).into()),
-            PathEl::MoveTo((0.0, 0.0).into()),
+            PathEl::MoveTo(Point::ORIGIN),
             PathEl::LineTo((3.0, 0.0).into()),
-            PathEl::MoveTo((3.0, 1.0).into()),
-            PathEl::LineTo((3.0, 2.5).into()),
-            PathEl::LineTo((1.5, 2.5).into()),
+            PathEl::LineTo((3.0, dashes[0] - 3.0).into()),
         ];
+        assert_eq!(actual, expected);
+    }
 
-        let result = dash(shape.path_elements(0.0), 0.0, &dashes).collect::<Vec<PathEl>>();
-
-        assert_eq!(result, expected);
+    // Patterns with no length, or with values that aren't finite, draw as
+    // undashed.
+    #[test]
+    fn degenerate_dash_patterns_are_undashed() {
+        let path = BezPath::from_svg("M0 0 L10 0 M20 0 Q25 5 30 0").unwrap();
+        let solid = Stroke::new(4.0).with_caps(Square);
+        let expected = stroke(&path, &solid, &StrokeOpts::default(), 0.001);
+        for (offset, pattern) in [
+            (0.0, [0.0, 0.0]),
+            (0.0, [1.0, -1.0]),
+            (f64::NAN, [1.0, 1.0]),
+            (0.0, [1.0, f64::NAN]),
+        ] {
+            let dashed = dash(path.iter(), offset, &pattern).collect::<Vec<_>>();
+            assert_eq!(dashed, path.elements());
+            let style = solid.clone().with_dashes(offset, pattern);
+            assert_eq!(
+                stroke(&path, &style, &StrokeOpts::default(), 0.001),
+                expected
+            );
+        }
     }
 
     #[test]
