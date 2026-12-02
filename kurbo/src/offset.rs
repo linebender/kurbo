@@ -79,7 +79,7 @@ const CUSP_EPSILON: f64 = 1e-12;
 /// The largest parameter distance between an endpoint at which the
 /// derivative vanishes and the adjacent cusp of the offset, for which the
 /// leading-order estimate of the stub is used. See
-/// [`CubicOffset::end_cusp`].
+/// [`CubicOffset::end_tangent_and_cusp`].
 const STUB_MAX_PARAM: f64 = 0.05;
 
 /// The largest estimated extent of a stub, as a fraction of the tolerance,
@@ -119,9 +119,7 @@ pub fn offset_cubic(c: CubicBez, d: f64, tolerance: f64, result: &mut BezPath) {
         return;
     }
     debug_assert!(!is_point(&c), "offset of a cubic that is a single point");
-    let (tan0, _) = PathSeg::Cubic(c).tangents();
-    result.move_to(c.p0 + d * tan0.normalize().turn_90());
-    offset_sides(c, d, tolerance, [Some(result), None]);
+    offset_sides(c, d, tolerance, [Some(result), None], true);
 }
 
 /// Compute approximate offset curves on both sides of a cubic at once.
@@ -153,7 +151,7 @@ pub fn offset_cubic_pair(
         return;
     }
     debug_assert!(!is_point(&c), "offset of a cubic that is a single point");
-    offset_sides(c, d, tolerance, [Some(positive), Some(negative)]);
+    offset_sides(c, d, tolerance, [Some(positive), Some(negative)], false);
 }
 
 /// Whether all the control points of `c` coincide, so that its endpoint
@@ -177,12 +175,17 @@ fn count_unaccepted(_accepted: bool) {
 /// Offset `c` by `d` into the first output and by `-d` into the second,
 /// for each output that is present.
 #[inline(always)]
-fn offset_sides(c: CubicBez, d: f64, tolerance: f64, mut out: Outputs<'_>) {
+fn offset_sides(c: CubicBez, d: f64, tolerance: f64, mut out: Outputs<'_>, move_to: bool) {
     if c.may_have_slow_point(TURN_MAX_WIDTH, tolerance * DIM_TUNE) {
-        offset_sides_at_slow_point(c, d, tolerance, &mut out);
+        offset_sides_at_slow_point(c, d, tolerance, &mut out, move_to);
     } else {
         let mut co = CubicOffset::new(c, d, tolerance, NO_TIPS);
         let root = co.root(&c);
+        if move_to {
+            if let Some(path) = &mut out[0] {
+                path.move_to(c.p0 + d * root.utan0.turn_90());
+            }
+        }
         co.offset_rec(&root, [out[0].is_some(), out[1].is_some()], &mut out);
     }
 }
@@ -191,10 +194,21 @@ fn offset_sides(c: CubicBez, d: f64, tolerance: f64, mut out: Outputs<'_>) {
 /// [`regularize_and_split_tips`].
 #[cold]
 #[inline(never)]
-fn offset_sides_at_slow_point(c: CubicBez, d: f64, tolerance: f64, out: &mut Outputs<'_>) {
+fn offset_sides_at_slow_point(
+    c: CubicBez,
+    d: f64,
+    tolerance: f64,
+    out: &mut Outputs<'_>,
+    move_to: bool,
+) {
     let (regularized, tips) = regularize_and_split_tips(&c, tolerance);
     let mut co = CubicOffset::new(regularized, d, tolerance, tips.tips);
     let root = co.root(&c);
+    if move_to {
+        if let Some(path) = &mut out[0] {
+            path.move_to(c.p0 + d * root.utan0.turn_90());
+        }
+    }
     let sides = [out[0].is_some(), out[1].is_some()];
     if tips.splits.is_empty() {
         co.offset_rec(&root, sides, out);
@@ -399,7 +413,7 @@ struct CubicOffset {
     tolerance: f64,
     /// Whether the offset has a stub that is smoothed over rather than
     /// fitted, indexed by [`EndpointSide`] and then by side; see
-    /// [`CubicOffset::end_cusp`].
+    /// [`CubicOffset::end_tangent_and_cusp`].
     smoothed_stub: [[bool; 2]; 2],
     /// The parameters of the tips of the curve, or NaN where there are fewer
     /// than two; see [`TipSplits`].
@@ -500,17 +514,21 @@ impl CubicOffset {
     }
 
     /// The piece that is the whole curve. The endpoint tangents are those of
-    /// `c`, the curve before regularization.
+    /// the regularized curve where its handle is longer than the threshold
+    /// of [`PathSeg::tangents`], and otherwise those of `c`, the curve before
+    /// regularization. They differ from those of `c` only where
+    /// regularization lengthened a handle shorter than that threshold.
     #[inline(always)]
     fn root(&mut self, c: &CubicBez) -> OffsetRec {
-        let (tan0, tan1) = PathSeg::Cubic(*c).tangents();
+        let (utan0, cusp0) = self.end_tangent_and_cusp(c, EndpointSide::Start);
+        let (utan1, cusp1) = self.end_tangent_and_cusp(c, EndpointSide::End);
         OffsetRec {
             t0: 0.0,
             t1: 1.0,
-            utan0: tan0.normalize(),
-            utan1: tan1.normalize(),
-            cusp0: self.end_cusp(EndpointSide::Start),
-            cusp1: self.end_cusp(EndpointSide::End),
+            utan0,
+            utan1,
+            cusp0,
+            cusp1,
             depth: 0,
         }
     }
@@ -524,15 +542,16 @@ impl CubicOffset {
     /// inflection of the source. There is a potential division by zero where
     /// the derivative vanishes; this is avoided for interior points by
     /// regularizing the curve beforehand, and for endpoints by using
-    /// [`Self::end_cusp`].
+    /// [`Self::end_tangent_and_cusp`].
     #[inline(always)]
     fn curvature_times_d(&self, t: f64) -> f64 {
         let ds2 = self.q.eval(t).to_vec2().hypot2();
         ((self.c2 * t + self.c1) * t + self.c0) / (ds2 * ds2.sqrt())
     }
 
-    /// The cusp values of both sides at the start (`t = 0`) or the end
-    /// (`t = 1`) of the curve.
+    /// The unit tangent and cusp values of both sides at the start (`t = 0`)
+    /// or the end (`t = 1`) of the curve, sharing a single square root and
+    /// division on the fast path.
     ///
     /// Where the derivative vanishes at the endpoint, the curvature there is
     /// infinite, and so is the cusp value. Its numerator `c0 + c1 t + c2 t^2`
@@ -552,22 +571,53 @@ impl CubicOffset {
     /// This also records whether the stub at that endpoint is smoothed over,
     /// for use by [`Self::handles`].
     #[inline(always)]
-    fn end_cusp(&mut self, end: EndpointSide) -> [f64; 2] {
+    fn end_tangent_and_cusp(&mut self, c: &CubicBez, end: EndpointSide) -> (Vec2, [f64; 2]) {
         let (tan, y) = match end {
             EndpointSide::Start => (self.q.p0.to_vec2(), self.c0),
             EndpointSide::End => (self.q.p2.to_vec2(), self.c0 + self.c1 + self.c2),
         };
-        const TAN_DIST_EPSILON: f64 = 1e-12;
+        // `PathSeg::tangents` treats handles with `hypot <= 1e-6` (`|q| <= 3e-6`)
+        // as zero. Above that threshold, `self.q` gives the exact endpoint tangent
+        // direction (regularization only scales nonzero handles along themselves).
+        const FAST_TAN_EPSILON: f64 = 3e-6;
         let tan_dist = tan.hypot();
-        if tan_dist >= TAN_DIST_EPSILON {
+        if tan_dist >= FAST_TAN_EPSILON {
             let rsqrt = 1.0 / tan_dist;
             let kappa_d = y * (rsqrt * rsqrt * rsqrt);
-            return [kappa_d + 1.0, -kappa_d + 1.0];
+            return (tan * rsqrt, [kappa_d + 1.0, -kappa_d + 1.0]);
         }
-        self.end_cusp_of_stub(end)
+        self.end_tangent_and_cusp_cold(c, end, tan_dist, y)
     }
 
-    /// [`Self::end_cusp`] for an endpoint at which the derivative vanishes.
+    /// Cold path of [`Self::end_tangent_and_cusp`] when an endpoint handle is
+    /// very short or zero.
+    #[cold]
+    #[inline(never)]
+    fn end_tangent_and_cusp_cold(
+        &mut self,
+        c: &CubicBez,
+        end: EndpointSide,
+        tan_dist: f64,
+        y: f64,
+    ) -> (Vec2, [f64; 2]) {
+        let (tan0, tan1) = PathSeg::Cubic(*c).tangents();
+        let utan = match end {
+            EndpointSide::Start => tan0.normalize(),
+            EndpointSide::End => tan1.normalize(),
+        };
+        const TAN_DIST_EPSILON: f64 = 1e-12;
+        let cusp = if tan_dist >= TAN_DIST_EPSILON {
+            let rsqrt = 1.0 / tan_dist;
+            let kappa_d = y * (rsqrt * rsqrt * rsqrt);
+            [kappa_d + 1.0, -kappa_d + 1.0]
+        } else {
+            self.end_cusp_of_stub(end)
+        };
+        (utan, cusp)
+    }
+
+    /// The cusp values at an endpoint at which the derivative vanishes; see
+    /// [`Self::end_tangent_and_cusp`].
     #[cold]
     #[inline(never)]
     fn end_cusp_of_stub(&mut self, end: EndpointSide) -> [f64; 2] {
@@ -684,9 +734,9 @@ impl CubicOffset {
         let has_inflection =
             (0..2).any(|side| (rec.cusp0[side] - 1.0) * (rec.cusp1[side] - 1.0) < 0.0);
         let linear_fit = if has_inflection {
-            two_point(&seg, rec)
+            two_point(&self.q, rec)
         } else {
-            one_point(&seg, rec)
+            one_point(&self.q, rec)
         };
         let two_point = has_inflection && linear_fit.is_some();
         // At the maximum depth an approximation is emitted even though it
@@ -696,51 +746,37 @@ impl CubicOffset {
         // The samples of the error estimate depend on the side only through
         // `D`, which is the same on both sides unless a handle was clamped,
         // so the second side usually finds the samples it needs.
-        let first = usize::from(!sides[0]);
-        let fit = self.fit(first, &seg, rec, linear_fit, &mut arc);
-        let mut samples = Samples::new(&seg, &fit.delta, self.d);
-        let Acceptance {
-            mut accepted,
-            split,
-        } = self.accept_fit(first, rec, &fit, &samples, two_point);
-        if accepted && self.at_stub(first, rec) {
-            accepted = !self.overshoots_stub(first, rec, &fit.approx);
-        }
-        if !accepted && rec.cusp0[first] * rec.cusp1[first] < 0.0 {
-            sides[first] = false;
-            self.split_at_cusp(first, rec, out);
-        } else if accepted || at_limit {
-            count_unaccepted(accepted);
-            emit(out, first, &fit.approx);
-            sides[first] = false;
-        } else if let Some(u) = split {
-            if self.split_at_sample(first, rec, u, out) {
-                sides[first] = false;
+        let mut cached: Option<(CubicBez, Samples)> = None;
+        for (side, pending) in sides.iter_mut().enumerate() {
+            if !*pending {
+                continue;
             }
-        }
-        if first == 0 && sides[1] {
-            let delta = fit.delta;
-            let fit = self.fit(1, &seg, rec, linear_fit, &mut arc);
-            if fit.delta != delta {
-                samples = Samples::new(&seg, &fit.delta, self.d);
-            }
+            let fit = self.fit(side, &seg, rec, linear_fit, &mut arc);
+            let samples = match &mut cached {
+                Some((delta, s)) if *delta == fit.delta => s,
+                slot => {
+                    &slot
+                        .insert((fit.delta, Samples::new(&seg, &fit.delta, self.d)))
+                        .1
+                }
+            };
             let Acceptance {
                 mut accepted,
                 split,
-            } = self.accept_fit(1, rec, &fit, &samples, two_point);
-            if accepted && self.at_stub(1, rec) {
-                accepted = !self.overshoots_stub(1, rec, &fit.approx);
+            } = self.accept_fit(side, rec, &fit, samples, two_point);
+            if accepted && self.at_stub(side, rec) {
+                accepted = !self.overshoots_stub(side, rec, &fit.approx);
             }
-            if !accepted && rec.cusp0[1] * rec.cusp1[1] < 0.0 {
-                sides[1] = false;
-                self.split_at_cusp(1, rec, out);
+            if !accepted && rec.cusp0[side] * rec.cusp1[side] < 0.0 {
+                *pending = false;
+                self.split_at_cusp(side, rec, out);
             } else if accepted || at_limit {
                 count_unaccepted(accepted);
-                emit(out, 1, &fit.approx);
-                sides[1] = false;
+                emit(out, side, &fit.approx);
+                *pending = false;
             } else if let Some(u) = split {
-                if self.split_at_sample(1, rec, u, out) {
-                    sides[1] = false;
+                if self.split_at_sample(side, rec, u, out) {
+                    *pending = false;
                 }
             }
         }
@@ -933,7 +969,6 @@ impl CubicOffset {
     ) -> Acceptance {
         let (cusp0, cusp1) = (rec.cusp0[side], rec.cusp1[side]);
         let limit = self.tolerance / (ESTIMATE_SAFETY * self.d.abs());
-        let side_sign = SIDE_SIGNS[side];
         // A piece that contains a cusp of the offset is judged by the
         // distance at equal parameter, which remains a bound across the cusp.
         // It counts the slip along the offset as error, and so is pessimistic
@@ -947,49 +982,47 @@ impl CubicOffset {
                 split: None,
             };
         }
+        if !(cusp0 * cusp1 > 0.0) {
+            return Acceptance {
+                accepted: false,
+                split: None,
+            };
+        }
         // The osculating parabola estimate is trusted where its leading-order
-        // model is valid: the curvature times `d` varies little over the
-        // piece, there is no cusp at the samples, and a two-point fit does
-        // not slip far along the offset.
-        let cusp_sign = 1.0_f64.copysign(cusp0);
-        if self.tries_osculating(cusp0, cusp1) {
+        // model is valid: the cusp value has the same sign at both endpoints
+        // and at the samples, and its magnitude varies by at most a factor of
+        // `OSCULATING_MAX_CUSP_RATIO` between the endpoints. A piece produced
+        // by subdivision at a cusp has the cusp value `CUSP_EPSILON` at that
+        // endpoint, to which the ratio does not apply.
+        //
+        // Otherwise the estimate is used with the limit on the slip applied
+        // to every fit, and with the looser `FALLBACK_MAX_CUSP_RATIO`: where
+        // the curvature times `d` is concentrated at one endpoint, so is the
+        // error, and it can fall between the samples. That ratio is only
+        // applied where the cusp value is positive. The argument for it
+        // applies equally past a cusp of the offset, but there it increased
+        // the number of segments on near-cusps and sharp turns without
+        // reducing the error.
+        let (c_min, c_max) = (cusp0.abs().min(cusp1.abs()), cusp0.abs().max(cusp1.abs()));
+        let max_slip = if c_max <= OSCULATING_MAX_CUSP_RATIO * c_min || c_min == CUSP_EPSILON {
             // Only the two-point fit leaves the slip unconstrained. With
             // one-point and with arc drawing, a large slip was not observed
             // to make the estimate fall short, and limiting it sent most
             // pieces with a vanishing endpoint derivative to the fallback.
-            let max_slip = if two_point && !fit.clamped {
+            if two_point && !fit.clamped {
                 OSCULATING_MAX_SLIP
             } else {
                 f64::INFINITY
-            };
-            match samples.osculating(side_sign, limit, max_slip, cusp_sign) {
-                Osculating::Decided(accepted) => {
-                    return Acceptance {
-                        accepted,
-                        split: None,
-                    };
-                }
-                // The cusp value at a sample has the opposite sign from the
-                // one at both endpoints, so the piece contains at least two
-                // cusps; it is split at that sample.
-                Osculating::Cusp(u) => {
-                    return Acceptance {
-                        accepted: false,
-                        split: Some(u),
-                    };
-                }
-                Osculating::Untrusted => {}
             }
-        }
-        let accepted = self.accept_fallback(cusp0, cusp1)
-            && matches!(
-                samples.osculating(side_sign, limit, OSCULATING_MAX_SLIP, cusp_sign),
-                Osculating::Decided(true)
-            );
-        Acceptance {
-            accepted,
-            split: None,
-        }
+        } else if cusp0 < 0.0 || c_max <= FALLBACK_MAX_CUSP_RATIO * c_min {
+            OSCULATING_MAX_SLIP
+        } else {
+            return Acceptance {
+                accepted: false,
+                split: None,
+            };
+        };
+        samples.osculating(SIDE_SIGNS[side], limit, max_slip, 1.0_f64.copysign(cusp0))
     }
 
     /// Whether a piece begins or ends, on `side`, at a stub that is smoothed
@@ -1079,71 +1112,18 @@ impl CubicOffset {
     ) -> Option<CubicBez> {
         let d = self.distance(side);
         let arc = self.apply(side, seg, rec, arc.0, arc.1);
+        let middle = self.hodograph_middle(rec);
         let within =
             |bound: Option<f64>| bound.is_some_and(|bound| self.accepts(bound, seg, &arc.approx));
         let accepted = (tries_arc
             && ((2.0 * d.abs() <= self.tolerance && within(Some(hairline_bound(&arc.delta, d))))
                 || within(if arc.clamped {
-                    hull_bound(seg, rec, &arc.delta, d)
+                    hull_bound(rec, middle, &arc.delta, d)
                 } else {
-                    *hull.get_or_insert_with(|| hull_bound(seg, rec, &arc.delta, d))
+                    *hull.get_or_insert_with(|| hull_bound(rec, middle, &arc.delta, d))
                 })))
-            || (is_small
-                && within(small_piece_bound(
-                    seg,
-                    rec,
-                    self.hodograph_middle(rec),
-                    &arc,
-                    d,
-                )));
+            || (is_small && within(small_piece_bound(seg, rec, middle, &arc, d)));
         accepted.then_some(arc.approx)
-    }
-
-    /// Whether to trust the osculating parabola estimate on a piece: the
-    /// cusp value has the same sign at both endpoints, and its magnitude
-    /// varies by at most a factor of [`OSCULATING_MAX_CUSP_RATIO`] between
-    /// them.
-    ///
-    /// When the cusp value is negative at both endpoints, the piece lies past
-    /// a cusp of the offset, which runs backward there. The estimate applies
-    /// equally in that case, with the signs reversed.
-    #[inline(always)]
-    fn tries_osculating(&self, cusp0: f64, cusp1: f64) -> bool {
-        let cusp_min = cusp0.abs().min(cusp1.abs());
-        let cusp_max = cusp0.abs().max(cusp1.abs());
-        // A piece produced by subdivision at a cusp has the cusp value
-        // `CUSP_EPSILON` at that endpoint, to which the ratio does not apply.
-        cusp0 * cusp1 > 0.0
-            && (cusp_max <= OSCULATING_MAX_CUSP_RATIO * cusp_min || cusp_min == CUSP_EPSILON)
-    }
-
-    /// Whether a piece that [`Self::tries_osculating`] excludes, or for which
-    /// the estimate was not trusted, may still be accepted by the osculating
-    /// parabola estimate with the limit on the slip applied to every fit.
-    ///
-    /// This applies a looser limit on the ratio of the cusp values
-    /// ([`FALLBACK_MAX_CUSP_RATIO`]). Unlike in [`Self::tries_osculating`],
-    /// the ratio is only applied when the cusp value is positive at both
-    /// endpoints; a piece past a cusp of the offset is not subject to it. The
-    /// argument for the limit applies equally to both cases, but empirically
-    /// it is only needed in the first: applying it past a cusp increases the
-    /// number of segments on near-cusps and sharp turns without reducing the
-    /// error.
-    #[inline(always)]
-    fn accept_fallback(&self, cusp0: f64, cusp1: f64) -> bool {
-        // When the curvature times `d` is concentrated at one endpoint, so is
-        // the error, and it can fall between the samples.
-        let cusp_min = cusp0.min(cusp1);
-        let cusp_max = cusp0.max(cusp1);
-        if cusp_min > 0.0
-            && cusp_min != CUSP_EPSILON
-            && cusp_max > FALLBACK_MAX_CUSP_RATIO * cusp_min
-        {
-            return false;
-        }
-        // The estimate requires the same sign of the cusp value at both
-        // endpoints.
-        cusp0 * cusp1 > 0.0
     }
 
     /// Whether a `bound` on the error of `approx` establishes that it is
@@ -1157,6 +1137,9 @@ impl CubicOffset {
     /// that floor.
     #[inline(always)]
     fn accepts(&self, bound: f64, seg: &CubicBez, approx: &CubicBez) -> bool {
+        if !(bound <= self.tolerance) {
+            return false;
+        }
         let mut largest = 0.0_f64;
         for p in [
             seg.p0, seg.p1, seg.p2, seg.p3, approx.p0, approx.p1, approx.p2, approx.p3,
@@ -1364,9 +1347,14 @@ fn draw_arc(utan0: Vec2, utan1: Vec2) -> (f64, f64) {
     // 4/3 tan(theta / 4) = 4/3 sin(theta / 2) / (1 + cos(theta / 2)).
     let cos_th = utan1.dot(utan0);
     let sin_th = utan1.cross(utan0);
-    let cos_half = (0.5 * (1.0 + cos_th)).max(0.0).sqrt();
-    let sin_half = (0.5 * (1.0 - cos_th)).max(0.0).sqrt().copysign(sin_th);
-    let a = (4.0 / 3.0) * sin_half / (1.0 + cos_half);
+    let a = if cos_th >= 0.0 {
+        let cos_half = (0.5 * (1.0 + cos_th)).sqrt();
+        (4.0 / 3.0) * sin_th / (1.0 + cos_th + 2.0 * cos_half)
+    } else {
+        let sin_half = (0.5 * (1.0 - cos_th)).sqrt().copysign(sin_th);
+        let cos_half = sin_th / (2.0 * sin_half);
+        (4.0 / 3.0) * sin_half / (1.0 + cos_half)
+    };
     (a, -a)
 }
 
@@ -1382,19 +1370,20 @@ fn draw_arc(utan0: Vec2, utan1: Vec2) -> (f64, f64) {
 /// is singular, as for a symmetric S-shaped piece, or if the derivative of
 /// the source vanishes at the midpoint.
 #[inline(always)]
-fn one_point(seg: &CubicBez, rec: &OffsetRec) -> Option<(f64, f64)> {
+fn one_point(q: &QuadBez, rec: &OffsetRec) -> Option<(f64, f64)> {
     let det = rec.utan0.cross(rec.utan1);
     if det.abs() < DET_EPSILON {
         return None;
     }
     let n0 = rec.utan0.turn_90();
     let n1 = rec.utan1.turn_90();
-    let n_mid = unit_normal(seg, 0.5)?;
+    let n_mid = unit_normal(q, 0.5 * (rec.t0 + rec.t1))?;
     // D(1/2) = (n0 + n1) / 2 + 3/8 (a utan0 + b utan1), which is required to
     // equal n_mid.
     let rhs = (8.0 / 3.0) * (n_mid - 0.5 * (n0 + n1));
-    let a = rhs.cross(rec.utan1) / det;
-    let b = rec.utan0.cross(rhs) / det;
+    let inv_det = 1.0 / det;
+    let a = rhs.cross(rec.utan1) * inv_det;
+    let b = rec.utan0.cross(rhs) * inv_det;
     Some((a, b))
 }
 
@@ -1412,13 +1401,14 @@ fn one_point(seg: &CubicBez, rec: &OffsetRec) -> Option<(f64, f64)> {
 /// Returns `None` if the system is singular, which happens when the source
 /// is a parabola.
 #[inline(always)]
-fn two_point(seg: &CubicBez, rec: &OffsetRec) -> Option<(f64, f64)> {
+fn two_point(q: &QuadBez, rec: &OffsetRec) -> Option<(f64, f64)> {
     let n0 = rec.utan0.turn_90();
     let n1 = rec.utan1.turn_90();
+    let dt = rec.t1 - rec.t0;
     let mut matrix = [[0.0; 2]; 2];
     let mut rhs = [0.0; 2];
     for (i, t) in [1.0 / 3.0, 2.0 / 3.0].into_iter().enumerate() {
-        let n = unit_normal(seg, t)?;
+        let n = unit_normal(q, rec.t0 + t * dt)?;
         let mt = 1.0 - t;
         // The Bernstein basis functions of the four control points at t.
         let w0 = mt * mt * mt;
@@ -1432,17 +1422,19 @@ fn two_point(seg: &CubicBez, rec: &OffsetRec) -> Option<(f64, f64)> {
     if det.abs() < DET_EPSILON {
         return None;
     }
-    let a = (rhs[0] * matrix[1][1] - matrix[0][1] * rhs[1]) / det;
-    let b = (matrix[0][0] * rhs[1] - rhs[0] * matrix[1][0]) / det;
+    let inv_det = 1.0 / det;
+    let a = (rhs[0] * matrix[1][1] - matrix[0][1] * rhs[1]) * inv_det;
+    let b = (matrix[0][0] * rhs[1] - rhs[0] * matrix[1][0]) * inv_det;
     Some((a, b))
 }
 
-/// The unit normal of a cubic at `t`, or `None` if its derivative vanishes.
-fn unit_normal(c: &CubicBez, t: f64) -> Option<Vec2> {
-    const TAN_EPSILON: f64 = 1e-12;
-    let tan = c.deriv().eval(t).to_vec2();
+/// The unit normal of a cubic from its hodograph `q` at `t`, or `None` if its
+/// derivative vanishes.
+#[inline(always)]
+fn unit_normal(q: &QuadBez, t: f64) -> Option<Vec2> {
+    let tan = q.eval(t).to_vec2();
     let len = tan.hypot();
-    if len < TAN_EPSILON {
+    if !(len > 0.0) {
         return None;
     }
     Some(tan.turn_90() / len)
@@ -1464,15 +1456,13 @@ fn unit_normal(c: &CubicBez, t: f64) -> Option<Vec2> {
 /// vanishes at an endpoint, given robust endpoint tangents.
 ///
 /// Returns `None` if the cone spans a quarter turn or more.
-fn hull_bound(seg: &CubicBez, rec: &OffsetRec, delta: &CubicBez, d: f64) -> Option<f64> {
-    const TAN_EPSILON: f64 = 1e-12;
+fn hull_bound(rec: &OffsetRec, middle: Vec2, delta: &CubicBez, d: f64) -> Option<f64> {
     // The directions of the control points of the hodograph. The outer ones
     // are the endpoint tangents; the middle one is used if it is nonzero.
     let mut directions: ArrayVec<Vec2, 3> = ArrayVec::new();
     directions.push(rec.utan0);
-    let middle = seg.p2 - seg.p1;
     let middle_len = middle.hypot();
-    if middle_len > TAN_EPSILON {
+    if middle_len > 0.0 {
         directions.push(middle / middle_len);
     }
     directions.push(rec.utan1);
@@ -1657,7 +1647,7 @@ const OSCULATING_MAX_CUSP_RATIO: f64 = 3.0;
 
 /// The largest ratio between the cusp values at the endpoints of a piece
 /// for which the fallback estimate is trusted; see
-/// [`CubicOffset::accept_fallback`].
+/// [`CubicOffset::accept_fit`].
 ///
 /// Above this ratio the curvature is concentrated at one endpoint. The value
 /// was inherited from the sampled estimate that the osculating estimate
@@ -1670,8 +1660,8 @@ const FALLBACK_MAX_CUSP_RATIO: f64 = 64.0;
 /// a delta `D`. None of them depends on the side, apart from a sign.
 ///
 /// With `A = C'^⊥ · D`, `B = C' · D`, `K = C'' × C'` and `s = |C'|`, these
-/// are `A s`, `s^2`, `s^3`, `K d`, `K d B^2 / 2` and `B^2`, where `d` is
-/// the offset distance of side 0. On side 1 the terms with a factor of `d`
+/// are `A s - s^2`, `s^2`, `s^3`, `K d`, `K d B^2 / 2` and `B^2`, where `d`
+/// is the offset distance of side 0. On side 1 the terms with a factor of `d`
 /// change sign.
 ///
 /// The estimate compares the approximation with the osculating parabola of
@@ -1684,14 +1674,14 @@ const FALLBACK_MAX_CUSP_RATIO: f64 = 64.0;
 /// A / s - 1 + K d B^2 / (2 s^2 E)
 /// ```
 ///
-/// and it is within `limit` when `|A s E - s^2 E + K d B^2 / 2|` is at most
+/// and it is within `limit` when `|(A s - s^2) E + K d B^2 / 2|` is at most
 /// `limit |s^2 E|`. The slip is within `max_slip` when
 /// `B^2 <= max_slip^2 s^2`, and the cusp value has the sign of `E`. This
 /// form requires one square root per sample and no division. Past a cusp of
 /// the offset the sign of `E` is negative, and nothing else changes: the
 /// offset runs backward, along a curve that is equally smooth.
 struct Samples {
-    a_s: [f64; 8],
+    radial: [f64; 8],
     s2: [f64; 8],
     s3: [f64; 8],
     k_d: [f64; 8],
@@ -1702,49 +1692,64 @@ struct Samples {
 impl Samples {
     #[inline(always)]
     fn new(seg: &CubicBez, delta: &CubicBez, d: f64) -> Self {
-        let c1 = [
-            3.0 * (seg.p1 - seg.p0),
-            3.0 * (seg.p2 - seg.p1),
-            3.0 * (seg.p3 - seg.p2),
-        ];
-        let c2 = [2.0 * (c1[1] - c1[0]), 2.0 * (c1[2] - c1[1])];
-        let delta = [
-            delta.p0.to_vec2(),
-            delta.p1.to_vec2(),
-            delta.p2.to_vec2(),
-            delta.p3.to_vec2(),
-        ];
-        let mut a_s = [0.0; 8];
+        // Rewrite `delta`, `C'`, and `C''` in the power basis centered at
+        // `t = 0.5` so that each symmetric pair `(0.5 - u, 0.5 + u)` shares
+        // its even and odd parts.
+        let c1_0 = 3.0 * (seg.p1 - seg.p0);
+        let c1_1 = 3.0 * (seg.p2 - seg.p1);
+        let c1_2 = 3.0 * (seg.p3 - seg.p2);
+        let q_0 = 0.25 * (c1_0 + 2.0 * c1_1 + c1_2);
+        let q_1 = c1_2 - c1_0;
+        let q_2 = c1_0 - 2.0 * c1_1 + c1_2;
+        let qq_1 = 2.0 * q_2;
+
+        let d0 = delta.p0.to_vec2();
+        let d1 = delta.p1.to_vec2();
+        let d2 = delta.p2.to_vec2();
+        let d3 = delta.p3.to_vec2();
+        let d_0 = 0.125 * (d0 + d3) + 0.375 * (d1 + d2);
+        let d_1 = 0.75 * ((d3 - d0) + (d2 - d1));
+        let d_2 = 1.5 * ((d0 + d3) - (d1 + d2));
+        let d_3 = (d3 - d0) + 3.0 * (d1 - d2);
+
+        let mut radial = [0.0; 8];
         let mut s2s = [0.0; 8];
         let mut s3 = [0.0; 8];
         let mut k_d = [0.0; 8];
         let mut half_k_bb = [0.0; 8];
         let mut bb = [0.0; 8];
+        // The offsets `u` such that `(0.5 - u, 0.5 + u)` matches `SAMPLES`.
+        const OFFSETS: [f64; 4] = [0.1875, 0.3125, 0.0625, 0.4375];
         // All samples are evaluated before any is examined, so that this
         // loop is free of branches and vectorizes.
-        for i in 0..8 {
-            let t = SAMPLES[i];
-            let mt = 1.0 - t;
-            let d_t = delta[0] * (mt * mt * mt)
-                + delta[1] * (3.0 * mt * mt * t)
-                + delta[2] * (3.0 * mt * t * t)
-                + delta[3] * (t * t * t);
-            let q = c1[0] * (mt * mt) + c1[1] * (2.0 * mt * t) + c1[2] * (t * t);
-            let qq = c2[0] * mt + c2[1] * t;
-            let s2 = q.hypot2();
-            let b = q.dot(d_t);
-            let s = s2.sqrt();
-            let a = q.turn_90().dot(d_t);
-            let k = qq.cross(q);
-            a_s[i] = a * s;
-            s2s[i] = s2;
-            s3[i] = s2 * s;
-            k_d[i] = k * d;
-            half_k_bb[i] = 0.5 * k_d[i] * b * b;
-            bb[i] = b * b;
+        for (j, u) in OFFSETS.into_iter().enumerate() {
+            let u2 = u * u;
+            let d_even = d_0 + u2 * d_2;
+            let d_odd = u * (d_1 + u2 * d_3);
+            let q_even = q_0 + u2 * q_2;
+            let q_odd = u * q_1;
+            let qq_odd = u * qq_1;
+            let pair = [
+                (d_even - d_odd, q_even - q_odd, q_1 - qq_odd),
+                (d_even + d_odd, q_even + q_odd, q_1 + qq_odd),
+            ];
+            for (p, (d_t, q, qq)) in pair.into_iter().enumerate() {
+                let i = 2 * j + p;
+                let s2 = q.hypot2();
+                let b = q.dot(d_t);
+                let s = s2.sqrt();
+                let a = q.turn_90().dot(d_t);
+                let k = qq.cross(q);
+                radial[i] = a * s - s2;
+                s2s[i] = s2;
+                s3[i] = s2 * s;
+                k_d[i] = k * d;
+                half_k_bb[i] = 0.5 * k_d[i] * b * b;
+                bb[i] = b * b;
+            }
         }
         Samples {
-            a_s,
+            radial,
             s2: s2s,
             s3,
             k_d,
@@ -1763,10 +1768,9 @@ impl Samples {
         let limit_squared = limit * limit;
         let mut within = true;
         for i in 0..8 {
-            let radial = self.a_s[i] - self.s2[i];
+            let r = self.radial[i];
             // Written so that a NaN results in rejection.
-            within &= radial * radial + self.bb[i] * self.s2[i]
-                <= limit_squared * self.s2[i] * self.s2[i];
+            within &= r * r + self.bb[i] * self.s2[i] <= limit_squared * self.s2[i] * self.s2[i];
         }
         within
     }
@@ -1779,51 +1783,41 @@ impl Samples {
     /// caller has verified that the cusp value has that sign at both
     /// endpoints, so in the former case the piece contains at least two
     /// cusps, which the signs at the endpoints do not reveal. Excessive slip
-    /// at a sample only matters if no sample rejects: the estimate is then
-    /// not trusted to accept, whereas a sample over the limit still rejects.
+    /// at a sample causes rejection if no earlier sample triggers a split.
     #[inline(always)]
-    fn osculating(&self, side_sign: f64, limit: f64, max_slip: f64, cusp_sign: f64) -> Osculating {
+    fn osculating(&self, side_sign: f64, limit: f64, max_slip: f64, cusp_sign: f64) -> Acceptance {
         let mut e = [0.0; 8];
         let mut numerator = [0.0; 8];
         let mut denominator = [0.0; 8];
         for i in 0..8 {
             e[i] = self.s3[i] + side_sign * self.k_d[i];
             denominator[i] = self.s2[i] * e[i];
-            numerator[i] = self.a_s[i] * e[i] - denominator[i] + side_sign * self.half_k_bb[i];
+            numerator[i] = self.radial[i] * e[i] + side_sign * self.half_k_bb[i];
         }
         let slip_scale = max_slip * max_slip;
-        let mut trusted = true;
+        let mut accepted = true;
         for i in 0..8 {
             // The cusp value here is `e / s3`, and `s3` is nonnegative.
             if e[i] * cusp_sign <= 0.0 {
-                return Osculating::Cusp(SAMPLES[i]);
+                return Acceptance {
+                    accepted: false,
+                    split: Some(SAMPLES[i]),
+                };
             }
             // Written so that a NaN results in rejection.
             if !(numerator[i].abs() <= limit * denominator[i].abs()) {
-                return Osculating::Decided(false);
+                return Acceptance {
+                    accepted: false,
+                    split: None,
+                };
             }
-            trusted &= self.bb[i] <= slip_scale * self.s2[i];
+            accepted &= self.bb[i] <= slip_scale * self.s2[i];
         }
-        if trusted {
-            Osculating::Decided(true)
-        } else {
-            Osculating::Untrusted
+        Acceptance {
+            accepted,
+            split: None,
         }
     }
-}
-
-/// The outcome of [`Samples::osculating`].
-enum Osculating {
-    /// `true` if every sample is within the limit and the slip is within
-    /// its limit, and `false` if some sample exceeds the limit.
-    Decided(bool),
-    /// Every sample is within the limit, but the slip exceeds its limit at
-    /// one or more samples, so the estimate is not trusted.
-    Untrusted,
-    /// The cusp value at a sample does not have the sign of the cusp value
-    /// at the endpoints, so the piece contains at least two cusps. This
-    /// holds the parameter of that sample, local to the piece.
-    Cusp(f64),
 }
 
 #[cfg(test)]
@@ -2000,12 +1994,12 @@ mod tests {
             // fit.
             let (arc_a, arc_b) = draw_arc(rec.utan0, rec.utan1);
             let mut fits = vec![co.apply(0, &piece, &rec, arc_a, arc_b)];
-            if let Some((a, b)) = one_point(&piece, &rec) {
+            if let Some((a, b)) = one_point(&co.q, &rec) {
                 fits.push(co.apply(0, &piece, &rec, a, b));
             }
             for fit in &fits {
                 let distance = equal_parameter_distance(&piece, &fit.approx, d);
-                if let Some(bound) = hull_bound(&piece, &rec, &fit.delta, d) {
+                if let Some(bound) = hull_bound(&rec, co.hodograph_middle(&rec), &fit.delta, d) {
                     assert!(
                         bound >= distance - slack(d),
                         "hull bound {bound:e} below distance {distance:e} for {piece:?}, d = {d}"
@@ -3046,9 +3040,9 @@ mod tests {
                             };
                             let has_inflection = (cusp0 - 1.0) * (cusp1 - 1.0) < 0.0;
                             let lin = if has_inflection {
-                                two_point(&piece, &rec)
+                                two_point(&pco.q, &rec)
                             } else {
-                                one_point(&piece, &rec)
+                                one_point(&pco.q, &rec)
                             };
                             let fit = match lin {
                                 Some((a, b)) => {
@@ -3138,9 +3132,9 @@ mod tests {
                     }
                     let has_inflection = (rec.cusp0[0] - 1.0) * (rec.cusp1[0] - 1.0) < 0.0;
                     let fit = if has_inflection {
-                        two_point(&piece, &rec)
+                        two_point(&co.q, &rec)
                     } else {
-                        one_point(&piece, &rec)
+                        one_point(&co.q, &rec)
                     };
                     let Some((a, b)) = fit else { return };
                     let fit = co.apply(0, &piece, &rec, a, b);
@@ -3199,7 +3193,9 @@ mod tests {
                         let (co, rec) = setup(far, d);
                         let (a, b) = draw_arc(rec.utan0, rec.utan1);
                         let fit = co.apply(0, &far, &rec, a, b);
-                        let Some(bound) = hull_bound(&far, &rec, &fit.delta, d) else {
+                        let Some(bound) =
+                            hull_bound(&rec, co.hodograph_middle(&rec), &fit.delta, d)
+                        else {
                             continue;
                         };
                         let back = |c: CubicBez| {

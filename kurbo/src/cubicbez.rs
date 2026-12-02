@@ -519,13 +519,13 @@ impl CubicBez {
     ///
     /// This is an inexpensive conservative test, which nearly every curve
     /// fails, to be followed by [`Self::slow_points`] for those that pass. It
-    /// compares the limits with a lower bound on `|C'|^2`, namely the
-    /// smallest of its Bernstein coefficients. With a zero-length handle that
-    /// coefficient is zero, and a different bound is used: then
-    /// `C' / 3 = t (a + t m)`, and a minimum lies at the larger root of a
-    /// quadratic (see [`Self::slow_points`]). That root is no less than the
-    /// minimizer of the quadratic, and `|a + t m|^2` is no less than its
-    /// minimum on `[0, 1]`.
+    /// compares the limits with lower bounds on `|C'|^2`: the smallest of its
+    /// Bernstein coefficients, and where that is not enough, those of each
+    /// half of the curve, or a bound from the projection on the chord. A half
+    /// whose coefficients increase away from the endpoint of the curve has no
+    /// interior minimum. With a zero-length handle, `C' / 3 = t (a + t m)`,
+    /// and a minimum lies at the larger root of a quadratic (see
+    /// [`Self::slow_points`]), where `|C'|^2` is computed directly.
     #[inline(always)]
     pub(crate) fn may_have_slow_point(&self, max_width: f64, dimension: f64) -> bool {
         // The control points of the hodograph over 3.
@@ -551,35 +551,55 @@ impl CubicBez {
             {
                 return false;
             }
-            // The quadratic attains its minimum at `-3 a.m / (4 |m|^2)`, and
-            // `|a + t m|^2` at `-a.m / |m|^2` if that is below 1, where its
-            // value is `(|a|^2 |m|^2 - (a.m)^2) / |m|^2`, and otherwise at 1.
-            let (smallest, denominator) = if -a_m < m_m {
-                (a_a * m_m - a_m * a_m, m_m)
-            } else {
-                (a_a + 2.0 * a_m + m_m, 1.0)
-            };
-            // A lower bound on `|C'|^2 / 9` at the minimum, as a numerator and
-            // denominator.
-            let bound = 9.0 * a_m * a_m * smallest;
-            let denominator = 16.0 * m_m * m_m * denominator;
+            // `|C'|^2 / 9` at the minimum.
+            let t = (-3.0 * a_m + (9.0 * a_m * a_m - 8.0 * a_a * m_m).sqrt()) / (4.0 * m_m);
+            let bound = t * t * (a + t * m).hypot2();
             // `C'' / 6` is `a / 2` at the endpoint with the zero-length
             // handle, and `a / 2 + m` at the other.
             let c2 = (0.25 * a_a).max(0.25 * a_a + a_m + m_m);
-            return !(bound > sharp * c2 * denominator
-                && (bound > narrow * c2 * denominator
-                    || bound * bound > cusp * c2 * denominator * denominator));
+            return !(bound > sharp * c2 && (bound > narrow * c2 || bound * bound > cusp * c2));
         }
         let (q0_q0, q1_q1, q2_q2) = (q0.hypot2(), q1.hypot2(), q2.hypot2());
         let (q0_q1, q1_q2, q0_q2) = (q0.dot(q1), q1.dot(q2), q0.dot(q2));
-        // The Bernstein coefficients of `|C'|^2 / 9`.
-        let smallest = q0_q0
-            .min(q0_q1)
-            .min((2.0 * q1_q1 + q0_q2) * (1.0 / 3.0))
-            .min(q1_q2)
-            .min(q2_q2);
+        // The Bernstein coefficients of `|C'|^2 / 9` are `q0_q0`, `q0_q1`,
+        // `b2`, `q1_q2` and `q2_q2`.
+        let b2 = (2.0 * q1_q1 + q0_q2) * (1.0 / 3.0);
+        let smallest = q0_q0.min(q0_q1).min(b2).min(q1_q2).min(q2_q2);
         let c2 = (q0_q0 - 2.0 * q0_q1 + q1_q1).max(q1_q1 - 2.0 * q1_q2 + q2_q2);
-        !(smallest > sharp * c2 && (smallest > narrow * c2 || smallest * smallest > cusp * c2))
+        // Whether a lower bound on `|C'|^2 / 9` rules out a slow point.
+        let fast =
+            |bound: f64| bound > sharp * c2 && (bound > narrow * c2 || bound * bound > cusp * c2);
+        if fast(smallest) {
+            return false;
+        }
+        // Where the control polygon turns by more than a quarter turn, some
+        // coefficient is negative, and where the curve is slow only near an
+        // endpoint, some is small. The coefficients of the halves `[0, 1/2]`
+        // and `[1/2, 1]`, by subdivision, lie closer to the polynomial, and a
+        // half has no interior minimum if they increase away from the
+        // endpoint of the curve: the speed is then smallest at that endpoint.
+        let (d0, d1, d2, d3) = (q0_q0 + q0_q1, q0_q1 + b2, b2 + q1_q2, q1_q2 + q2_q2);
+        let (e0, e1, e2) = (d0 + d1, d1 + d2, d2 + d3);
+        let (f0, f1) = (e0 + e1, e1 + e2);
+        let mid = f0 + f1;
+        // The coefficients of a half, from the endpoint of the curve to the
+        // midpoint, scaled by 1, 2, 4, 8 and 16.
+        let clear = |[h0, h1, h2, h3, h4]: [f64; 5]| {
+            let (h1, h2, h3, h4) = (0.5 * h1, 0.25 * h2, 0.125 * h3, 0.0625 * h4);
+            fast(h0.min(h1).min(h2).min(h3).min(h4))
+                || (h0 <= h1 && h1 <= h2 && h2 <= h3 && h3 <= h4)
+        };
+        if clear([q0_q0, d0, e0, f0, mid]) && clear([q2_q2, d3, e2, f1, mid]) {
+            return false;
+        }
+        // While each leg still advances along the chord `s = q0 + q1 + q2`,
+        // `C' / 3 . s` is no less than the smallest projection `p` of a leg on
+        // `s`, so that `|C'|^2 / 9 >= p^2 / |s|^2`.
+        let p = (q0_q0 + q0_q1 + q0_q2)
+            .min(q0_q1 + q1_q1 + q1_q2)
+            .min(q0_q2 + q1_q2 + q2_q2);
+        let s_s = q0_q0 + q1_q1 + q2_q2 + 2.0 * (q0_q1 + q1_q2 + q0_q2);
+        !(p > 0.0 && fast(p * p / s_s))
     }
 
     /// With a zero-length handle, the hodograph divided by 3 is
