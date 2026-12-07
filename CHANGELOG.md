@@ -27,6 +27,7 @@ This release has an [MSRV][] of 1.85.
 - `stroke` now emits cap geometry for zero-length subpaths when round or square caps are selected. ([#597][] by [@waywardmonkeys][])
 - `dash` no longer emits spurious zero-length segments at exact dash boundaries and preserves intentional zero-length dashes. ([#597][] by [@waywardmonkeys][])
 - `common::solve_itp` no longer overflows or loops forever when the requested `epsilon` is below floating point resolution. Fixes hangs in `fit_to_bezpath_opt` and `ParamCurveArclen::inv_arclen` on some inputs. ([#609][] by [@raphlinus][])
+- Fixed a stack overflow in `CubicBez::approx_spline` and `cubics_to_quadratic_splines` when the approximation error equals the requested tolerance. Both functions now compute the number of quadratic segments before building a multi-segment spline. ([#625][] by [@behdad][])
 
 ## [0.13.1][] (2026-05-13)
 
@@ -207,6 +208,7 @@ This release has an [MSRV][] of 1.65.
 Note: A changelog was not kept for or before this release
 
 [@anthrotype]: https://github.com/anthrotype
+[@behdad]: https://github.com/behdad
 [@beholdnec]: https://github.com/beholdnec
 [@Bombaninha]: https://github.com/Bombaninha
 [@cmyr]: https://github.com/cmyr
@@ -329,6 +331,7 @@ Note: A changelog was not kept for or before this release
 [#591]: https://github.com/linebender/kurbo/pull/591
 [#597]: https://github.com/linebender/kurbo/pull/597
 [#609]: https://github.com/linebender/kurbo/pull/609
+[#625]: https://github.com/linebender/kurbo/pull/625
 [#628]: https://github.com/linebender/kurbo/pull/628
 
 [Unreleased]: https://github.com/linebender/kurbo/compare/v0.13.1...HEAD
