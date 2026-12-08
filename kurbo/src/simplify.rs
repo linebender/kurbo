@@ -19,9 +19,11 @@
 //! and moment of any subdivision of the curve, also in constant time, by taking
 //! the difference of two stored prefix sum values, then fixing up the subsegments.
 //!
-//! A current limitation (hoped to be addressed in the future) is that non-regular
-//! cubic segments may have tangents computed incorrectly. This can easily happen,
-//! for example when setting a control point equal to an endpoint.
+//! Tangents are computed from the derivative. The derivative is zero at an endpoint
+//! of a segment that has a control point equal to it, as both endpoints of a line
+//! do, so there the tangent is taken from the control points instead. A current
+//! limitation (hoped to be addressed in the future) is that the tangent is computed
+//! incorrectly where the derivative is zero in the interior of a segment, at a cusp.
 //!
 //! In addition, this method does not report corners (adjoining segments where the
 //! tangents are not continuous). It is not clear whether it's best to handle such
@@ -207,7 +209,16 @@ impl ParamCurveFit for SimplifyBezPath {
         }
         let c = self.0[i].c;
         let p = c.eval(t0);
-        let tangent = c.deriv().eval(t0).to_vec2();
+        // The derivative is zero at an endpoint that has a control point on it, as
+        // both endpoints of a line do (see `PathSeg::to_cubic`). The curve still has
+        // a tangent there, and `simplify_bezpath` finds corners with the same method.
+        let tangent = if t0 == 0.0 {
+            PathSeg::Cubic(c).tangents().0
+        } else if t0 == 1.0 {
+            PathSeg::Cubic(c).tangents().1
+        } else {
+            c.deriv().eval(t0).to_vec2()
+        };
         CurveFitSample { p, tangent }
     }
 
@@ -378,9 +389,18 @@ impl SimplifyOptions {
 
 #[cfg(test)]
 mod tests {
-    use crate::BezPath;
+    use crate::{BezPath, ParamCurveFit, PathSeg, Point, Vec2};
 
-    use super::{SimplifyBezPath, SimplifyOptions, simplify_bezpath};
+    use super::{SimplifyBezPath, SimplifyOptLevel, SimplifyOptions, simplify_bezpath};
+
+    /// Assert that `a` points in the same direction as `b`.
+    #[track_caller]
+    fn assert_same_direction(a: Vec2, b: Vec2) {
+        assert!(
+            a.dot(b) > 0.0 && a.cross(b).abs() <= 1e-9 * a.hypot() * b.hypot(),
+            "{a:?} does not point in the direction of {b:?}"
+        );
+    }
 
     #[test]
     fn simplify_lines_corner() {
@@ -424,5 +444,59 @@ mod tests {
         path.close_path();
         let fit = crate::fit_to_bezpath_opt(&SimplifyBezPath::new(&path), 2.0);
         assert!(!fit.is_empty());
+    }
+
+    // A line, or a curve with a control point on one of its endpoints, has a zero
+    // derivative at that endpoint, but it still has a tangent there. See #605.
+    #[test]
+    fn tangent_at_segment_boundaries() {
+        let mut path = BezPath::new();
+        path.move_to((0., 0.));
+        path.curve_to((0., 0.), (100., 0.), (100., 100.));
+        path.line_to((100., 200.));
+        path.quad_to((100., 200.), (100., 300.));
+        path.curve_to((100., 400.), (0., 400.), (0., 400.));
+        let source = SimplifyBezPath::new(&path);
+        // The path is smooth, so there is one tangent at each segment boundary,
+        // whichever side it is sampled from.
+        let tangents = [(1., 0.), (0., 1.), (0., 1.), (0., 1.), (-1., 0.)];
+        for (i, tangent) in tangents.into_iter().enumerate() {
+            let t = i as f64 / 4.0;
+            for sign in [-1.0, 1.0] {
+                let sample = source.sample_pt_tangent(t, sign);
+                assert_same_direction(sample.tangent, tangent.into());
+            }
+        }
+    }
+
+    // A polyline is made only of segments whose derivative is zero at both ends.
+    // See #605.
+    #[test]
+    fn simplify_polyline_arc() {
+        // A quarter circle of radius 100 as 32 chords. A single cubic is about four
+        // times closer to it than the accuracy asked for here.
+        let pts: Vec<Point> = (0..=32)
+            .map(|i| {
+                let th = i as f64 * core::f64::consts::FRAC_PI_2 / 32.0;
+                Point::new(100. * th.cos(), 100. * th.sin())
+            })
+            .collect();
+        let mut path = BezPath::new();
+        path.move_to(pts[0]);
+        for &p in &pts[1..] {
+            path.line_to(p);
+        }
+        for level in [SimplifyOptLevel::Subdivide, SimplifyOptLevel::Optimize] {
+            let options = SimplifyOptions::default()
+                .angle_thresh(0.25)
+                .opt_level(level);
+            let simplified = simplify_bezpath(&path, 1.0, &options);
+            let [PathSeg::Cubic(c)] = simplified.segments().collect::<Vec<_>>()[..] else {
+                panic!("expected a single cubic, got {simplified:?}");
+            };
+            // The fit leaves along the first chord and arrives along the last.
+            assert_same_direction(c.p1 - c.p0, pts[1] - pts[0]);
+            assert_same_direction(c.p3 - c.p2, pts[32] - pts[31]);
+        }
     }
 }
