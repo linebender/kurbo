@@ -129,6 +129,7 @@ mod expand;
 mod fit;
 mod insets;
 mod line;
+mod measured_curve;
 mod mindist;
 mod moments;
 pub mod offset;
@@ -169,6 +170,7 @@ pub use crate::fit::{
 };
 pub use crate::insets::Insets;
 pub use crate::line::{ConstPoint, Line, LinePathIter};
+pub use crate::measured_curve::{CurveFrame, MeasuredCurve};
 pub use crate::moments::{Moments, ParamCurveMoments};
 pub use crate::param_curve::{
     DEFAULT_ACCURACY, MAX_EXTREMA, Nearest, ParamCurve, ParamCurveArclen, ParamCurveArea,
