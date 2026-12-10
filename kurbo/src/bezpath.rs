@@ -1176,6 +1176,35 @@ impl PathSeg {
     ///
     /// Cast a ray to the left and count intersections.
     fn winding(&self, p: Point) -> i32 {
+        // Allow rounding in the Bernstein evaluations of the subsegment endpoints,
+        // including underflow. Near the hull or at extreme scales, use the exact
+        // endpoint comparisons below.
+        fn misses_y_range(y: f64, lo: f64, hi: f64) -> bool {
+            let max_abs = lo.abs().max(hi.abs());
+            if max_abs >= f64::MAX / 8.0 {
+                return false;
+            }
+            let padding = 32.0 * f64::EPSILON * max_abs + f64::MIN_POSITIVE;
+            y < lo - padding || y > hi + padding
+        }
+
+        let misses_y = match self {
+            PathSeg::Line(_) => false,
+            PathSeg::Quad(q) => misses_y_range(
+                p.y,
+                q.p0.y.min(q.p1.y).min(q.p2.y),
+                q.p0.y.max(q.p1.y).max(q.p2.y),
+            ),
+            PathSeg::Cubic(c) => misses_y_range(
+                p.y,
+                c.p0.y.min(c.p1.y).min(c.p2.y).min(c.p3.y),
+                c.p0.y.max(c.p1.y).max(c.p2.y).max(c.p3.y),
+            ),
+        };
+        if misses_y {
+            return 0;
+        }
+
         let mut t0 = 0.0;
         // These endpoint evaluations let us reject intervals before building the subsegment.
         let mut y0 = self.eval(t0).y;
