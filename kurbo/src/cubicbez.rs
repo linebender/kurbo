@@ -50,6 +50,7 @@ struct ToQuads {
     c: CubicBez,
     i: usize,
     n: usize,
+    previous_end: (Point, Vec2),
 }
 
 /// Classification result for cusp detection.
@@ -110,7 +111,22 @@ impl CubicBez {
         let err = (p2x2 - p1x2).hypot2();
         let n = ((err / max_hypot2).powf(1. / 6.0).ceil() as usize).max(1);
 
-        ToQuads { c: *self, n, i: 0 }
+        ToQuads {
+            c: *self,
+            n,
+            i: 0,
+            previous_end: (Point::ORIGIN, Vec2::ZERO),
+        }
+    }
+
+    #[inline]
+    fn subsegment_from_samples(start: (Point, Vec2), end: (Point, Vec2), dt: f64) -> Self {
+        let (p0, d0) = start;
+        let (p3, d1) = end;
+        let scale = dt * (1.0 / 3.0);
+        let p1 = p0 + scale * d0;
+        let p2 = p3 - scale * d1;
+        Self { p0, p1, p2, p3 }
     }
 
     /// Return a [`QuadSpline`] approximating this cubic Bézier.
@@ -812,13 +828,12 @@ impl ParamCurve for CubicBez {
 
     fn subsegment(&self, range: Range<f64>) -> CubicBez {
         let (t0, t1) = (range.start, range.end);
-        let p0 = self.eval(t0);
-        let p3 = self.eval(t1);
-        let d = self.deriv();
-        let scale = (t1 - t0) * (1.0 / 3.0);
-        let p1 = p0 + scale * d.eval(t0).to_vec2();
-        let p2 = p3 - scale * d.eval(t1).to_vec2();
-        CubicBez { p0, p1, p2, p3 }
+        let derivative = self.deriv();
+        Self::subsegment_from_samples(
+            (self.eval(t0), derivative.eval(t0).to_vec2()),
+            (self.eval(t1), derivative.eval(t1).to_vec2()),
+            t1 - t0,
+        )
     }
 
     /// Subdivide into halves, using de Casteljau.
@@ -893,6 +908,13 @@ fn arclen_rec(c: &CubicBez, accuracy: f64, depth: usize) -> f64 {
     let dm1 = 0.5 * (dd2 + dd1); // second derivative at midpoint
     let dm2 = 0.25 * (dd2 - dd1); // 0.5 * (third derivative at midpoint)
 
+    // The capped error estimate is bounded by the chord excess times this limit
+    // when the excess is nonnegative.
+    const GAUSS8_ERROR_LIMIT: f64 = 3e-2;
+    if GAUSS8_ERROR_LIMIT * lp_lc < accuracy && lp_lc >= 0.0 {
+        return arclen_quadrature_core(GAUSS_LEGENDRE_COEFFS_8_HALF, dm, dm1, dm2);
+    }
+
     let est = GAUSS_LEGENDRE_COEFFS_8
         .iter()
         .map(|&(wi, xi)| {
@@ -903,7 +925,7 @@ fn arclen_rec(c: &CubicBez, accuracy: f64, depth: usize) -> f64 {
             }
         })
         .sum::<f64>();
-    let est_gauss8_error = (est.powi(3) * 2.5e-6).min(3e-2) * lp_lc;
+    let est_gauss8_error = (est.powi(3) * 2.5e-6).min(GAUSS8_ERROR_LIMIT) * lp_lc;
     if est_gauss8_error < accuracy {
         return arclen_quadrature_core(GAUSS_LEGENDRE_COEFFS_8_HALF, dm, dm1, dm2);
     }
@@ -1042,11 +1064,22 @@ impl Iterator for ToQuads {
         }
         let t0 = self.i as f64 / self.n as f64;
         let t1 = (self.i + 1) as f64 / self.n as f64;
-        let seg = self.c.subsegment(t0..t1);
+        let derivative = self.c.deriv();
+        let start = if self.i == 0 {
+            (self.c.eval(t0), derivative.eval(t0).to_vec2())
+        } else {
+            self.previous_end
+        };
+        let end = (self.c.eval(t1), derivative.eval(t1).to_vec2());
+        self.i += 1;
+        if self.i < self.n {
+            // The next interval starts at this same parameter.
+            self.previous_end = end;
+        }
+        let seg = CubicBez::subsegment_from_samples(start, end, t1 - t0);
         let p1x2 = 3.0 * seg.p1.to_vec2() - seg.p0.to_vec2();
         let p2x2 = 3.0 * seg.p2.to_vec2() - seg.p3.to_vec2();
         let result = QuadBez::new(seg.p0, ((p1x2 + p2x2) / 4.0).to_point(), seg.p3);
-        self.i += 1;
         Some((t0, t1, result))
     }
 

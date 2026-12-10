@@ -642,12 +642,14 @@ pub fn flatten(
                     let q = QuadBez::new(p0, p1, p2);
                     let params = q.estimate_subdiv(sqrt_tol);
                     let n = ((0.5 * params.val / sqrt_tol).ceil() as usize).max(1);
-                    let step = 1.0 / (n as f64);
-                    for i in 1..n {
-                        let u = (i as f64) * step;
-                        let t = q.determine_subdiv_t(&params, u);
-                        let p = q.eval(t);
-                        callback(PathEl::LineTo(p));
+                    if n > 1 {
+                        let step = 1.0 / (n as f64);
+                        let determine_t = params.prepare_mapping();
+                        for i in 1..n {
+                            let u = (i as f64) * step;
+                            let p = q.eval(determine_t(u));
+                            callback(PathEl::LineTo(p));
+                        }
                     }
                     callback(PathEl::LineTo(p2));
                 }
@@ -680,19 +682,22 @@ pub fn flatten(
                     let mut val_sum = 0.0;
                     for (q, params) in &quad_buf {
                         let mut target = (i as f64) * step;
-                        let recip_val = params.val.recip();
-                        while target < val_sum + params.val {
-                            let u = (target - val_sum) * recip_val;
-                            let t = q.determine_subdiv_t(params, u);
-                            let p = q.eval(t);
-                            callback(PathEl::LineTo(p));
-                            i += 1;
-                            if i == n + 1 {
-                                break;
+                        let end = val_sum + params.val;
+                        if target < end {
+                            let determine_t = params.prepare_mapping();
+                            let recip_val = params.val.recip();
+                            while target < end {
+                                let u = (target - val_sum) * recip_val;
+                                let p = q.eval(determine_t(u));
+                                callback(PathEl::LineTo(p));
+                                i += 1;
+                                if i == n + 1 {
+                                    break;
+                                }
+                                target = (i as f64) * step;
                             }
-                            target = (i as f64) * step;
                         }
-                        val_sum += params.val;
+                        val_sum = end;
                     }
                     callback(PathEl::LineTo(p3));
                 }

@@ -80,23 +80,7 @@ impl QuadBez {
         } else {
             0.0
         };
-        let u0 = approx_parabola_inv_integral(a0);
-        let u2 = approx_parabola_inv_integral(a2);
-        let uscale = (u2 - u0).recip();
-        FlattenParams {
-            a0,
-            a2,
-            u0,
-            uscale,
-            val,
-        }
-    }
-
-    // Maps a value from 0..1 to 0..1.
-    pub(crate) fn determine_subdiv_t(&self, params: &FlattenParams, x: f64) -> f64 {
-        let a = params.a0 + (params.a2 - params.a0) * x;
-        let u = approx_parabola_inv_integral(a);
-        (u - params.u0) * params.uscale
+        FlattenParams { a0, a2, val }
     }
 
     /// Is this quadratic Bezier curve finite?
@@ -192,10 +176,23 @@ impl Iterator for QuadBezIter {
 pub(crate) struct FlattenParams {
     a0: f64,
     a2: f64,
-    u0: f64,
-    uscale: f64,
     /// The number of `subdivisions * 2 * sqrt_tol`.
     pub(crate) val: f64,
+}
+
+impl FlattenParams {
+    /// Prepare the inverse mapping only if an interior point is needed.
+    pub(crate) fn prepare_mapping(&self) -> impl Fn(f64) -> f64 + use<> {
+        let a0 = self.a0;
+        let da = self.a2 - a0;
+        let u0 = approx_parabola_inv_integral(a0);
+        let u2 = approx_parabola_inv_integral(self.a2);
+        let uscale = (u2 - u0).recip();
+        move |x| {
+            let u = approx_parabola_inv_integral(a0 + da * x);
+            (u - u0) * uscale
+        }
+    }
 }
 
 /// An approximation to $\int (1 + 4x^2) ^ -0.25 dx$
