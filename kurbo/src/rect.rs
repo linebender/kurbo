@@ -171,7 +171,7 @@ impl Rect {
     /// The center point of the rectangle.
     #[inline]
     pub const fn center(&self) -> Point {
-        Point::new(0.5 * (self.x0 + self.x1), 0.5 * (self.y0 + self.y1))
+        Point::new(self.x0.midpoint(self.x1), self.y0.midpoint(self.y1))
     }
 
     /// Returns `true` if `point` lies within `self`.
@@ -722,10 +722,7 @@ impl Rect {
     /// ```
     #[inline]
     pub const fn center_coord(&self, axis: Axis) -> f64 {
-        match axis {
-            Axis::Horizontal => 0.5 * (self.x0 + self.x1),
-            Axis::Vertical => 0.5 * (self.y0 + self.y1),
-        }
+        self.center().get_coord(axis)
     }
 
     /// Get the members matching the given axis.
@@ -935,10 +932,18 @@ impl fmt::Display for Rect {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Point, Rect, Shape};
+    use crate::{Axis, Point, Rect, Shape};
 
     fn assert_approx_eq(x: f64, y: f64) {
         assert!((x - y).abs() < 1e-7);
+    }
+
+    #[test]
+    fn center_at_extreme_coordinates() {
+        let rect = Rect::new(f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        assert_eq!(rect.center(), Point::new(f64::MAX, f64::MIN));
+        assert_eq!(rect.center_coord(Axis::Horizontal), f64::MAX);
+        assert_eq!(rect.center_coord(Axis::Vertical), f64::MIN);
     }
 
     #[test]

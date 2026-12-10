@@ -26,6 +26,7 @@ This release has an [MSRV][] of 1.85.
 
 ## Fixed
 
+- `Rect::center` now returns a finite midpoint for large finite coordinates. ([#592][] by [@waywardmonkeys][])
 - `stroke` now emits cap geometry for zero-length subpaths when round or square caps are selected. ([#597][] by [@waywardmonkeys][])
 - `dash` no longer emits spurious zero-length segments at exact dash boundaries and preserves intentional zero-length dashes. ([#597][] by [@waywardmonkeys][])
 - `common::solve_itp` no longer overflows or loops forever when the requested `epsilon` is below floating point resolution. Fixes hangs in `fit_to_bezpath_opt` and `ParamCurveArclen::inv_arclen` on some inputs. ([#609][] by [@raphlinus][])
