@@ -678,11 +678,11 @@ pub fn flatten(
                     quad_buf.reserve(iter.size_hint().0);
                     let sqrt_remain_tol = sqrt_tol * (1.0 - TO_QUAD_TOL).sqrt();
                     let mut sum = 0.0;
-                    for (_, _, q) in iter {
+                    iter.for_each(|(_, _, q)| {
                         let params = q.estimate_subdiv(sqrt_remain_tol);
                         sum += params.val;
                         quad_buf.push((q, params));
-                    }
+                    });
                     let n = flatten_subdivisions(sum, sqrt_remain_tol);
 
                     if n > 1 {
@@ -1203,6 +1203,50 @@ impl PathSeg {
         };
         if misses_y {
             return 0;
+        }
+
+        // The exact controls of every subsegment lie in the original hull.
+        // Pad it to account for rounding in endpoint and derivative evaluation.
+        fn winding_outside_x<const N: usize>(p: Point, points: [Point; N]) -> Option<i32> {
+            let lo = points.iter().map(|q| q.x).fold(f64::INFINITY, f64::min);
+            let hi = points.iter().map(|q| q.x).fold(f64::NEG_INFINITY, f64::max);
+            let max_abs = lo.abs().max(hi.abs());
+            if max_abs >= f64::MAX / 32.0 {
+                return None;
+            }
+            let padding = 256.0 * f64::EPSILON * max_abs + f64::MIN_POSITIVE;
+            let left = p.x < lo - padding;
+            if !(left || p.x > hi + padding)
+                || !p.y.is_finite()
+                || !points
+                    .iter()
+                    .all(|q| q.is_finite() && q.y.abs() < f64::MAX / 32.0)
+            {
+                return None;
+            }
+            if left {
+                return Some(0);
+            }
+
+            // At this x, every subsegment that spans the ray height
+            // contributes its signed crossing. Shared endpoints cancel.
+            let start = points[0].y;
+            let end = points[N - 1].y;
+            Some(if p.y >= start && p.y < end {
+                -1
+            } else if p.y >= end && p.y < start {
+                1
+            } else {
+                0
+            })
+        }
+        let outside_x = match self {
+            PathSeg::Line(_) => None,
+            PathSeg::Quad(q) => winding_outside_x(p, [q.p0, q.p1, q.p2]),
+            PathSeg::Cubic(c) => winding_outside_x(p, [c.p0, c.p1, c.p2, c.p3]),
+        };
+        if let Some(answer) = outside_x {
+            return answer;
         }
 
         let mut t0 = 0.0;

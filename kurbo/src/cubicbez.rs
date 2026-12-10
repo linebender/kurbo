@@ -1021,8 +1021,22 @@ impl ParamCurveExtrema for CubicBez {
         fn one_coord(result: &mut ArrayVec<f64, MAX_EXTREMA>, d0: f64, d1: f64, d2: f64) {
             let a = d0 - 2.0 * d1 + d2;
             let b = 2.0 * (d1 - d0);
-            let c = d0;
-            let roots = solve_quadratic(c, b, a);
+            if d0 == 0.0 {
+                // One root is zero. The quadratic solver's other root is
+                // -b/a when the square of the normalized linear term is
+                // normal: rounding the square then taking its square root
+                // recovers that term's magnitude exactly.
+                let t = -(b * a.recip());
+                if !(t > 0.0 && t < 1.0) {
+                    return;
+                }
+                if t >= 1e-150 {
+                    result.push(t);
+                    return;
+                }
+                // Preserve the solver's behavior for subnormal squares.
+            }
+            let roots = solve_quadratic(d0, b, a);
             for &t in &roots {
                 if t > 0.0 && t < 1.0 {
                     result.push(t);
@@ -1054,6 +1068,34 @@ impl Mul<CubicBez> for Affine {
     }
 }
 
+// Precompute the rounded i/n parameters of short, evenly spaced subdivisions.
+const TO_QUADS_TABLE_MAX: usize = 32;
+const TO_QUADS_PARAMS: [f64; TO_QUADS_TABLE_MAX * (TO_QUADS_TABLE_MAX + 3) / 2] = {
+    let mut params = [0.0; TO_QUADS_TABLE_MAX * (TO_QUADS_TABLE_MAX + 3) / 2];
+    let mut n = 1;
+    let mut offset = 0;
+    while n <= TO_QUADS_TABLE_MAX {
+        let mut i = 0;
+        while i <= n {
+            params[offset + i] = i as f64 / n as f64;
+            i += 1;
+        }
+        offset += n + 1;
+        n += 1;
+    }
+    params
+};
+
+impl ToQuads {
+    #[inline]
+    fn quad_from_samples(start: (Point, Vec2), end: (Point, Vec2), dt: f64) -> QuadBez {
+        let seg = CubicBez::subsegment_from_samples(start, end, dt);
+        let p1x2 = 3.0 * seg.p1.to_vec2() - seg.p0.to_vec2();
+        let p2x2 = 3.0 * seg.p2.to_vec2() - seg.p3.to_vec2();
+        QuadBez::new(seg.p0, ((p1x2 + p2x2) / 4.0).to_point(), seg.p3)
+    }
+}
+
 impl Iterator for ToQuads {
     type Item = (f64, f64, QuadBez);
 
@@ -1076,11 +1118,43 @@ impl Iterator for ToQuads {
             // The next interval starts at this same parameter.
             self.previous_end = end;
         }
-        let seg = CubicBez::subsegment_from_samples(start, end, t1 - t0);
-        let p1x2 = 3.0 * seg.p1.to_vec2() - seg.p0.to_vec2();
-        let p2x2 = 3.0 * seg.p2.to_vec2() - seg.p3.to_vec2();
-        let result = QuadBez::new(seg.p0, ((p1x2 + p2x2) / 4.0).to_point(), seg.p3);
-        Some((t0, t1, result))
+        Some((t0, t1, Self::quad_from_samples(start, end, t1 - t0)))
+    }
+
+    #[inline]
+    fn fold<B, F>(self, init: B, mut f: F) -> B
+    where
+        F: FnMut(B, Self::Item) -> B,
+    {
+        if self.i == self.n {
+            return init;
+        }
+        // Compute the derivative once and reuse each subdivision boundary.
+        let derivative = self.c.deriv();
+        let n = self.n as f64;
+        let parameters = if self.n <= TO_QUADS_TABLE_MAX {
+            // Row n follows rows of lengths 2 through n.
+            let offset = (self.n - 1) * (self.n + 2) / 2;
+            &TO_QUADS_PARAMS[offset..offset + self.n + 1]
+        } else {
+            &[]
+        };
+        let parameter = |i: usize| parameters.get(i).copied().unwrap_or_else(|| i as f64 / n);
+        let mut t0 = parameter(self.i);
+        let mut start = if self.i == 0 {
+            (self.c.eval(t0), derivative.eval(t0).to_vec2())
+        } else {
+            self.previous_end
+        };
+        let mut acc = init;
+        for i in self.i..self.n {
+            let t1 = parameter(i + 1);
+            let end = (self.c.eval(t1), derivative.eval(t1).to_vec2());
+            acc = f(acc, (t0, t1, Self::quad_from_samples(start, end, t1 - t0)));
+            t0 = t1;
+            start = end;
+        }
+        acc
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -1368,6 +1442,34 @@ mod tests {
         let c = CubicBez::new((0., 9.), (6., 6.), (12., 3.0), (18., 0.0));
         let quads = c.to_quads(1e-6).collect::<Vec<_>>();
         assert_eq!(quads.len(), 1, "{:?}", quads);
+    }
+
+    #[test]
+    fn to_quads_fold_matches_next() {
+        let curve = CubicBez::new((-0.0, 1.0), (3.0, 4.0), (1.0, -2.0), (5.0, 2.0));
+        let bits = |(t0, t1, q): (f64, f64, QuadBez)| {
+            [t0, t1, q.p0.x, q.p0.y, q.p1.x, q.p1.y, q.p2.x, q.p2.y].map(f64::to_bits)
+        };
+        // Exercise both table-backed and general subdivisions.
+        for accuracy in [1.0, 0.01, 1e-8] {
+            let count = curve.to_quads(accuracy).size_hint().0;
+            for consumed in [0, count / 2, count] {
+                let mut by_next = curve.to_quads(accuracy);
+                let mut by_fold = curve.to_quads(accuracy);
+                for _ in 0..consumed {
+                    by_next.next().unwrap();
+                    by_fold.next().unwrap();
+                }
+                let expected = core::iter::from_fn(|| by_next.next())
+                    .map(bits)
+                    .collect::<Vec<_>>();
+                let actual = by_fold.fold(Vec::new(), |mut items, item| {
+                    items.push(bits(item));
+                    items
+                });
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     #[test]
