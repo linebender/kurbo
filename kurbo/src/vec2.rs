@@ -383,6 +383,7 @@ impl Vec2 {
     /// assert_eq!(vec, Vec2::new(5.0, 3.0));
     /// ```
     #[inline]
+    #[must_use]
     pub const fn with_coord(mut self, axis: Axis, value: f64) -> Vec2 {
         self.set_coord(axis, value);
         self

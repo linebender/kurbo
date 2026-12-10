@@ -345,6 +345,7 @@ impl Size {
     /// assert_eq!(size, Size::new(2.0, 5.0));
     /// ```
     #[inline]
+    #[must_use]
     pub const fn with_coord(mut self, axis: Axis, value: f64) -> Size {
         self.set_coord(axis, value);
         self
