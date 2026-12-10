@@ -641,24 +641,22 @@ impl Rect {
         self.x0.is_nan() || self.y0.is_nan() || self.x1.is_nan() || self.y1.is_nan()
     }
 
-    /// Return the extent of this rectangle on the given axis.
+    /// Return the signed extent of this rectangle along the given axis.
     ///
     /// This is equivalent to [`Rect::width`] for [`Axis::Horizontal`] and
     /// [`Rect::height`] for [`Axis::Vertical`].
-    ///
-    /// Note: nothing forbids negative width or height.
     ///
     /// # Examples
     ///
     /// ```
     /// use kurbo::{Axis, Rect};
     ///
-    /// let rect = Rect::new(1.0, 2.0, 4.0, 7.0);
-    /// assert_eq!(rect.extent(Axis::Horizontal), 3.0);
-    /// assert_eq!(rect.extent(Axis::Vertical), 5.0);
+    /// let rect = Rect::new(8.0, 2.0, 4.0, 7.0);
+    /// assert_eq!(rect.extent_along(Axis::Horizontal), -4.0);
+    /// assert_eq!(rect.extent_along(Axis::Vertical), 5.0);
     /// ```
     #[inline]
-    pub const fn extent(&self, axis: Axis) -> f64 {
+    pub const fn extent_along(&self, axis: Axis) -> f64 {
         match axis {
             Axis::Horizontal => self.width(),
             Axis::Vertical => self.height(),
@@ -676,11 +674,11 @@ impl Rect {
     /// use kurbo::{Axis, Rect};
     ///
     /// let rect = Rect::new(8.0, 2.0, 4.0, 7.0);
-    /// assert_eq!(rect.min_coord(Axis::Horizontal), 4.0);
-    /// assert_eq!(rect.min_coord(Axis::Vertical), 2.0);
+    /// assert_eq!(rect.min_along(Axis::Horizontal), 4.0);
+    /// assert_eq!(rect.min_along(Axis::Vertical), 2.0);
     /// ```
     #[inline]
-    pub const fn min_coord(&self, axis: Axis) -> f64 {
+    pub const fn min_along(&self, axis: Axis) -> f64 {
         match axis {
             Axis::Horizontal => self.min_x(),
             Axis::Vertical => self.min_y(),
@@ -698,11 +696,11 @@ impl Rect {
     /// use kurbo::{Axis, Rect};
     ///
     /// let rect = Rect::new(8.0, 2.0, 4.0, 7.0);
-    /// assert_eq!(rect.max_coord(Axis::Horizontal), 8.0);
-    /// assert_eq!(rect.max_coord(Axis::Vertical), 7.0);
+    /// assert_eq!(rect.max_along(Axis::Horizontal), 8.0);
+    /// assert_eq!(rect.max_along(Axis::Vertical), 7.0);
     /// ```
     #[inline]
-    pub const fn max_coord(&self, axis: Axis) -> f64 {
+    pub const fn max_along(&self, axis: Axis) -> f64 {
         match axis {
             Axis::Horizontal => self.max_x(),
             Axis::Vertical => self.max_y(),
@@ -717,11 +715,11 @@ impl Rect {
     /// use kurbo::{Axis, Rect};
     ///
     /// let rect = Rect::new(1.0, 2.0, 4.0, 8.0);
-    /// assert_eq!(rect.center_coord(Axis::Horizontal), 2.5);
-    /// assert_eq!(rect.center_coord(Axis::Vertical), 5.0);
+    /// assert_eq!(rect.center_along(Axis::Horizontal), 2.5);
+    /// assert_eq!(rect.center_along(Axis::Vertical), 5.0);
     /// ```
     #[inline]
-    pub const fn center_coord(&self, axis: Axis) -> f64 {
+    pub const fn center_along(&self, axis: Axis) -> f64 {
         self.center().get_coord(axis)
     }
 
@@ -942,8 +940,8 @@ mod tests {
     fn center_at_extreme_coordinates() {
         let rect = Rect::new(f64::MAX, f64::MIN, f64::MAX, f64::MIN);
         assert_eq!(rect.center(), Point::new(f64::MAX, f64::MIN));
-        assert_eq!(rect.center_coord(Axis::Horizontal), f64::MAX);
-        assert_eq!(rect.center_coord(Axis::Vertical), f64::MIN);
+        assert_eq!(rect.center_along(Axis::Horizontal), f64::MAX);
+        assert_eq!(rect.center_along(Axis::Vertical), f64::MIN);
     }
 
     #[test]
