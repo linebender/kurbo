@@ -79,3 +79,7 @@ harness = false
 [[bench]]
 name = "rect_expand"
 harness = false
+
+[[bench]]
+name = "flatten"
+harness = false
