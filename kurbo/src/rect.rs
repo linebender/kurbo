@@ -750,11 +750,9 @@ impl Rect {
         }
     }
 
-    /// Return a new `Rect` with the members matching the given axis set to
-    /// the given values.
+    /// Return a rectangle with the endpoints along the given axis replaced.
     ///
-    /// This sets the raw endpoints for the axis and does not reorder or
-    /// normalize them.
+    /// The endpoints retain the supplied order, even when `v0 > v1`.
     ///
     /// # Examples
     ///
@@ -769,11 +767,9 @@ impl Rect {
     /// assert_eq!(rect, Rect::new(10.0, 2.0, 3.0, 7.0));
     /// ```
     #[inline]
-    pub const fn with_coords(self, axis: Axis, v0: f64, v1: f64) -> Rect {
-        match axis {
-            Axis::Horizontal => Rect::new(v0, self.y0, v1, self.y1),
-            Axis::Vertical => Rect::new(self.x0, v0, self.x1, v1),
-        }
+    pub const fn with_coords(mut self, axis: Axis, v0: f64, v1: f64) -> Rect {
+        self.set_coords(axis, v0, v1);
+        self
     }
 }
 

@@ -334,8 +334,7 @@ impl Size {
         }
     }
 
-    /// Return a new `Size` with the member matching the given axis set to
-    /// the given value.
+    /// Return a size with its dimension along `axis` set to `value`.
     ///
     /// # Examples
     ///
@@ -346,11 +345,9 @@ impl Size {
     /// assert_eq!(size, Size::new(2.0, 5.0));
     /// ```
     #[inline]
-    pub const fn with_coord(self, axis: Axis, value: f64) -> Size {
-        match axis {
-            Axis::Horizontal => Size::new(value, self.height),
-            Axis::Vertical => Size::new(self.width, value),
-        }
+    pub const fn with_coord(mut self, axis: Axis, value: f64) -> Size {
+        self.set_coord(axis, value);
+        self
     }
 }
 

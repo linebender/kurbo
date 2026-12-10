@@ -372,8 +372,7 @@ impl Vec2 {
         }
     }
 
-    /// Return a new `Vec2` with the member matching the given axis set to
-    /// the given value.
+    /// Return a vector with its component along `axis` set to `value`.
     ///
     /// # Examples
     ///
@@ -384,11 +383,9 @@ impl Vec2 {
     /// assert_eq!(vec, Vec2::new(5.0, 3.0));
     /// ```
     #[inline]
-    pub const fn with_coord(self, axis: Axis, value: f64) -> Vec2 {
-        match axis {
-            Axis::Horizontal => Vec2::new(value, self.y),
-            Axis::Vertical => Vec2::new(self.x, value),
-        }
+    pub const fn with_coord(mut self, axis: Axis, value: f64) -> Vec2 {
+        self.set_coord(axis, value);
+        self
     }
 }
 
