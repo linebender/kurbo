@@ -17,7 +17,18 @@ This release has an [MSRV][] of 1.85.
 
 ## Added
 
+- `serde` and `schemars` support for `Axis`. ([#591][] by [@waywardmonkeys][])
 - Axis-aware coordinate helpers on `Point`, `Vec2`, `Size`, and `Rect`. ([#592][] by [@waywardmonkeys][])
+- `offset::offset_cubic_pair`, for the offsets on both sides of a cubic at once. ([#628][] by [@raphlinus][])
+
+## Changed
+- A new algorithm for `offset::offset_cubic`, and so for stroking: 2.8 times as fast on the strokes of the Ghostscript tiger at a tolerance of 1/32, with fewer misses near cusps. ([#628][] by [@raphlinus][], [@tomcur][] and [@LaurenzV][])
+
+## Fixed
+
+- `stroke` now emits cap geometry for zero-length subpaths when round or square caps are selected. ([#597][] by [@waywardmonkeys][])
+- `dash` no longer emits spurious zero-length segments at exact dash boundaries and preserves intentional zero-length dashes. ([#597][] by [@waywardmonkeys][])
+- `common::solve_itp` no longer overflows or loops forever when the requested `epsilon` is below floating point resolution. Fixes hangs in `fit_to_bezpath_opt` and `ParamCurveArclen::inv_arclen` on some inputs. ([#609][] by [@raphlinus][])
 
 ## [0.13.1][] (2026-05-13)
 
@@ -317,7 +328,11 @@ Note: A changelog was not kept for or before this release
 [#575]: https://github.com/linebender/kurbo/pull/575
 [#580]: https://github.com/linebender/kurbo/pull/580
 [#585]: https://github.com/linebender/kurbo/pull/585
+[#591]: https://github.com/linebender/kurbo/pull/591
 [#592]: https://github.com/linebender/kurbo/pull/592
+[#597]: https://github.com/linebender/kurbo/pull/597
+[#609]: https://github.com/linebender/kurbo/pull/609
+[#628]: https://github.com/linebender/kurbo/pull/628
 
 [Unreleased]: https://github.com/linebender/kurbo/compare/v0.13.1...HEAD
 [0.13.1]: https://github.com/linebender/kurbo/releases/tag/v0.13.1
