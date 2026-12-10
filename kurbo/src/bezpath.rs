@@ -554,6 +554,144 @@ impl Extend<PathEl> for BezPath {
 /// Proportion of tolerance budget that goes to cubic to quadratic conversion.
 const TO_QUAD_TOL: f64 = 0.1;
 
+#[inline]
+fn flatten_subdivisions(value: f64, sqrt_tol: f64) -> usize {
+    let half_value = 0.5 * value;
+    if half_value > sqrt_tol {
+        ((half_value / sqrt_tol).ceil() as usize).max(1)
+    } else {
+        1
+    }
+}
+
+// The direct cubic path reserves 1% of the tolerance for rounding. Bounding
+// the local coordinate scale keeps absolute error in the generated vertices
+// small relative to that margin and bounds the depth of subdivision.
+const DIRECT_FLATTEN_SCALE: f64 = (1_u32 << 20) as f64;
+
+#[inline]
+fn cubic_in_flatten_range(c: CubicBez, limit: f64) -> bool {
+    [c.p0, c.p1, c.p2, c.p3]
+        .into_iter()
+        .all(|p| p.x.abs() <= limit && p.y.abs() <= limit)
+}
+
+// A curve can be small relative to its distance from the origin. Translate
+// it first, provided we can still round the output to the original scale
+// within the tolerance.
+#[cold]
+fn flatten_cubic_translated(
+    c: CubicBez,
+    local_limit: f64,
+    tolerance: f64,
+    emit: &mut dyn FnMut(Point),
+) -> bool {
+    // Each coordinate subtraction or output addition loses at most about
+    // tolerance / 2048 at this scale. Reserve another 1% of the tolerance
+    // for these operations, in addition to the direct path's rounding budget.
+    let absolute_limit = tolerance / (2048.0 * f64::EPSILON);
+    if local_limit < 0.0 || !cubic_in_flatten_range(c, absolute_limit) {
+        return false;
+    }
+    let offset = c.p0.to_vec2();
+    let local = CubicBez::new(Point::ORIGIN, c.p1 - offset, c.p2 - offset, c.p3 - offset);
+    if !cubic_in_flatten_range(local, local_limit) {
+        return false;
+    }
+    let local_tolerance = 0.98 * tolerance;
+    flatten_cubic_direct(local, local_tolerance * local_tolerance, &mut |p| {
+        emit(p + offset);
+    });
+    true
+}
+
+// Emit only the intermediate points so the caller can preserve the exact endpoint.
+fn flatten_cubic_direct(c: CubicBez, tol2: f64, emit: &mut impl FnMut(Point)) {
+    let d01 = c.p1 - c.p0;
+    let d12 = c.p2 - c.p1;
+    let d23 = c.p3 - c.p2;
+    let l1 = |v: Vec2| v.x.abs() + v.y.abs();
+    let acute =
+        |a: Vec2, b: Vec2| a == Vec2::ZERO || b == Vec2::ZERO || a.dot(b) > 1e-10 * l1(a) * l1(b);
+    // A subinterval chord is a positive combination of the derivative
+    // controls. Pairwise acute directions then give a nondecreasing
+    // projection on every chord. The dot-product margin covers rounding.
+    if acute(d01, d12) && acute(d01, d23) && acute(d12, d23) {
+        flatten_cubic_chords::<true>(c, tol2, emit);
+    } else {
+        flatten_cubic_chords::<false>(c, tol2, emit);
+    }
+}
+
+fn flatten_cubic_chords<const MONOTONE: bool>(
+    c: CubicBez,
+    tol2: f64,
+    emit: &mut impl FnMut(Point),
+) {
+    let mut p0 = c.p0;
+    let mut p3 = c.p3;
+    let a = c.p1 - p0;
+    let b = c.p2 - p3;
+    // The cubic differs from its chord by t(1-t)(u + (2t-1)v).
+    let mut u = 1.5 * (a + b);
+    let mut v = (p3 - p0) + 1.5 * (b - a);
+    // After k splits, |v|₁ ≤ 16M/8ᵏ and |u|₁ ≤ 60M/4ᵏ, where M is the
+    // maximum absolute input coordinate. The full-displacement bound is
+    // below the acceptance threshold by depth 12 at M ≤ 2²⁰ * tolerance.
+    let mut right = ArrayVec::<(Point, Vec2, Vec2), 32>::new();
+    loop {
+        if chord_within::<MONOTONE>(p3 - p0, u, v, tol2) {
+            let Some(next) = right.pop() else {
+                return;
+            };
+            emit(p3);
+            p0 = p3;
+            (p3, u, v) = next;
+        } else {
+            let even = u * 0.25;
+            let mid = p0.midpoint(p3) + even;
+            let shift = v * 0.375;
+            v *= 0.125;
+            right.push((p3, even + shift, v));
+            p3 = mid;
+            u = even - shift;
+        }
+    }
+}
+
+#[inline(always)]
+fn chord_within<const MONOTONE: bool>(chord: Vec2, u: Vec2, v: Vec2, tol2: f64) -> bool {
+    // Max |x(1−x²)/4| for |x| ≤ 1, attained at |x| = 1/sqrt(3).
+    const ODD_MAX: f64 = 0.096_225_044_864_937_63;
+    let len2 = chord.hypot2();
+    // Use the full-displacement test below when the chord is too short
+    // for a well-conditioned projection.
+    if len2 >= tol2 * 0.000_001 {
+        // The displacement at x=2t−1 is (1−x²)(u+x*v)/4.
+        let norm = 0.25 * chord.cross(u).abs() + ODD_MAX * chord.cross(v).abs();
+        if norm * norm > tol2 * len2 {
+            return false;
+        }
+        if MONOTONE {
+            return true;
+        }
+        let a = chord.dot(u);
+        let b = chord.dot(v);
+        let first = a - b;
+        let second = a + b;
+        // The projected interior control points, measured from the start
+        // and multiplied by 3, are len2 + first and 2*len2 + second.
+        // Keeping both inside the chord bounds the entire projection.
+        // The endpoints project to the chord endpoints, so by continuity
+        // every point on the chord has a preimage within the normal bound.
+        if first >= -len2 && first <= 2.0 * len2 && second >= -2.0 * len2 && second <= len2 {
+            return true;
+        }
+    }
+    let bound = 0.25 * (u.x.abs() + u.y.abs()) + ODD_MAX * (v.x.abs() + v.y.abs());
+    bound * bound <= tol2
+}
+
 /// Flatten the path, invoking the callback repeatedly.
 ///
 /// Flattening is the action of approximating a curve with a succession of line segments.
@@ -611,10 +749,11 @@ const TO_QUAD_TOL: f64 = 0.1;
 ///
 /// This algorithm is based on the blog post [Flattening quadratic Béziers]
 /// but with some refinements. For one, there is a more careful approximation
-/// at cusps. For two, the algorithm is extended to work with cubic Béziers
-/// as well, by first subdividing into quadratics and then computing the
-/// subdivision of each quadratic. However, as a clever trick, these quadratics
-/// are subdivided fractionally, and their endpoints are not included.
+/// at cusps. Cubic Béziers use direct adaptive subdivision with a chord
+/// error bound when their scale and tolerance permit bounded arithmetic.
+/// Cubics far from the origin may be subdivided in local coordinates.
+/// The fallback first divides the cubic into quadratics and then subdivides
+/// each quadratic fractionally, without emitting the quadratic endpoints.
 ///
 /// TODO: write a paper explaining this in more detail.
 ///
@@ -625,29 +764,34 @@ pub fn flatten(
     mut callback: impl FnMut(PathEl),
 ) {
     let sqrt_tol = tolerance.sqrt();
+    let direct_tol2 = (0.99 * tolerance) * (0.99 * tolerance);
+    // Keep squared distances and products of squared distances in range.
+    let direct_limit = if (1e-70..=1e70).contains(&tolerance) {
+        (tolerance * DIRECT_FLATTEN_SCALE).min(1e70)
+    } else {
+        -1.0
+    };
     let mut last_pt = None;
     let mut quad_buf = Vec::new();
     for el in path {
         match el {
-            PathEl::MoveTo(p) => {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => {
                 last_pt = Some(p);
-                callback(PathEl::MoveTo(p));
-            }
-            PathEl::LineTo(p) => {
-                last_pt = Some(p);
-                callback(PathEl::LineTo(p));
+                callback(el);
             }
             PathEl::QuadTo(p1, p2) => {
                 if let Some(p0) = last_pt {
                     let q = QuadBez::new(p0, p1, p2);
                     let params = q.estimate_subdiv(sqrt_tol);
-                    let n = ((0.5 * params.val / sqrt_tol).ceil() as usize).max(1);
-                    let step = 1.0 / (n as f64);
-                    for i in 1..n {
-                        let u = (i as f64) * step;
-                        let t = q.determine_subdiv_t(&params, u);
-                        let p = q.eval(t);
-                        callback(PathEl::LineTo(p));
+                    let n = flatten_subdivisions(params.val, sqrt_tol);
+                    if n > 1 {
+                        let step = 1.0 / (n as f64);
+                        let determine_t = params.prepare_mapping();
+                        for i in 1..n {
+                            let u = (i as f64) * step;
+                            let p = q.eval(determine_t(u));
+                            callback(PathEl::LineTo(p));
+                        }
                     }
                     callback(PathEl::LineTo(p2));
                 }
@@ -656,43 +800,17 @@ pub fn flatten(
             PathEl::CurveTo(p1, p2, p3) => {
                 if let Some(p0) = last_pt {
                     let c = CubicBez::new(p0, p1, p2, p3);
-
-                    // Subdivide into quadratics, and estimate the number of
-                    // subdivisions required for each, summing to arrive at an
-                    // estimate for the number of subdivisions for the cubic.
-                    // Also retain these parameters for later.
-                    let iter = c.to_quads(tolerance * TO_QUAD_TOL);
-                    quad_buf.clear();
-                    quad_buf.reserve(iter.size_hint().0);
-                    let sqrt_remain_tol = sqrt_tol * (1.0 - TO_QUAD_TOL).sqrt();
-                    let mut sum = 0.0;
-                    for (_, _, q) in iter {
-                        let params = q.estimate_subdiv(sqrt_remain_tol);
-                        sum += params.val;
-                        quad_buf.push((q, params));
-                    }
-                    let n = ((0.5 * sum / sqrt_remain_tol).ceil() as usize).max(1);
-
-                    // Iterate through the quadratics, outputting the points of
-                    // subdivisions that fall within that quadratic.
-                    let step = sum / (n as f64);
-                    let mut i = 1;
-                    let mut val_sum = 0.0;
-                    for (q, params) in &quad_buf {
-                        let mut target = (i as f64) * step;
-                        let recip_val = params.val.recip();
-                        while target < val_sum + params.val {
-                            let u = (target - val_sum) * recip_val;
-                            let t = q.determine_subdiv_t(params, u);
-                            let p = q.eval(t);
-                            callback(PathEl::LineTo(p));
-                            i += 1;
-                            if i == n + 1 {
-                                break;
-                            }
-                            target = (i as f64) * step;
-                        }
-                        val_sum += params.val;
+                    let mut emit = |p| callback(PathEl::LineTo(p));
+                    if cubic_in_flatten_range(c, direct_limit) {
+                        flatten_cubic_direct(c, direct_tol2, &mut emit);
+                    } else if !flatten_cubic_translated(c, direct_limit, tolerance, &mut emit) {
+                        flatten_cubic_via_quads(
+                            c,
+                            tolerance,
+                            sqrt_tol,
+                            &mut quad_buf,
+                            &mut callback,
+                        );
                     }
                     callback(PathEl::LineTo(p3));
                 }
@@ -702,6 +820,58 @@ pub fn flatten(
                 last_pt = None;
                 callback(PathEl::ClosePath);
             }
+        }
+    }
+}
+
+#[cold]
+fn flatten_cubic_via_quads(
+    c: CubicBez,
+    tolerance: f64,
+    sqrt_tol: f64,
+    quad_buf: &mut Vec<(QuadBez, crate::quadbez::FlattenParams)>,
+    callback: &mut impl FnMut(PathEl),
+) {
+    // Subdivide into quadratics, and estimate the number of
+    // subdivisions required for each, summing to arrive at an
+    // estimate for the number of subdivisions for the cubic.
+    // Also retain these parameters for later.
+    let iter = c.to_quads(tolerance * TO_QUAD_TOL);
+    quad_buf.clear();
+    quad_buf.reserve(iter.size_hint().0);
+    let sqrt_remain_tol = sqrt_tol * (1.0 - TO_QUAD_TOL).sqrt();
+    let mut sum = 0.0;
+    iter.for_each(|(_, _, q)| {
+        let params = q.estimate_subdiv(sqrt_remain_tol);
+        sum += params.val;
+        quad_buf.push((q, params));
+    });
+    let n = flatten_subdivisions(sum, sqrt_remain_tol);
+
+    if n > 1 {
+        // Iterate through the quadratics, outputting the points of
+        // subdivisions that fall within that quadratic.
+        let step = sum / (n as f64);
+        let mut i = 1;
+        let mut target = step;
+        let mut val_sum = 0.0;
+        for (q, params) in quad_buf.iter() {
+            let end = val_sum + params.val;
+            if target < end {
+                let determine_t = params.prepare_mapping();
+                let recip_val = params.val.recip();
+                while target < end {
+                    let u = (target - val_sum) * recip_val;
+                    let p = q.eval(determine_t(u));
+                    callback(PathEl::LineTo(p));
+                    i += 1;
+                    target = (i as f64) * step;
+                    if i == n + 1 {
+                        break;
+                    }
+                }
+            }
+            val_sum = end;
         }
     }
 }
@@ -1044,6 +1214,14 @@ impl ParamCurveExtrema for PathSeg {
             PathSeg::Cubic(cubic) => cubic.extrema(),
         }
     }
+
+    fn bounding_box(&self) -> Rect {
+        match self {
+            PathSeg::Line(line) => ParamCurveExtrema::bounding_box(line),
+            PathSeg::Quad(quad) => ParamCurveExtrema::bounding_box(quad),
+            PathSeg::Cubic(cubic) => ParamCurveExtrema::bounding_box(cubic),
+        }
+    }
 }
 
 impl PathSeg {
@@ -1151,10 +1329,92 @@ impl PathSeg {
     ///
     /// Cast a ray to the left and count intersections.
     fn winding(&self, p: Point) -> i32 {
-        self.extrema_ranges()
-            .into_iter()
-            .map(|range| self.subsegment(range).winding_inner(p))
-            .sum()
+        // Allow rounding in the Bernstein evaluations of the subsegment endpoints,
+        // including underflow. Near the hull or at extreme scales, use the exact
+        // endpoint comparisons below.
+        fn misses_y_range(y: f64, lo: f64, hi: f64) -> bool {
+            let max_abs = lo.abs().max(hi.abs());
+            if max_abs >= f64::MAX / 8.0 {
+                return false;
+            }
+            let padding = 32.0 * f64::EPSILON * max_abs + f64::MIN_POSITIVE;
+            y < lo - padding || y > hi + padding
+        }
+
+        let misses_y = match self {
+            PathSeg::Line(_) => false,
+            PathSeg::Quad(q) => misses_y_range(
+                p.y,
+                q.p0.y.min(q.p1.y).min(q.p2.y),
+                q.p0.y.max(q.p1.y).max(q.p2.y),
+            ),
+            PathSeg::Cubic(c) => misses_y_range(
+                p.y,
+                c.p0.y.min(c.p1.y).min(c.p2.y).min(c.p3.y),
+                c.p0.y.max(c.p1.y).max(c.p2.y).max(c.p3.y),
+            ),
+        };
+        if misses_y {
+            return 0;
+        }
+
+        // The exact controls of every subsegment lie in the original hull.
+        // Pad it to account for rounding in endpoint and derivative evaluation.
+        fn winding_outside_x<const N: usize>(p: Point, points: [Point; N]) -> Option<i32> {
+            let lo = points.iter().map(|q| q.x).fold(f64::INFINITY, f64::min);
+            let hi = points.iter().map(|q| q.x).fold(f64::NEG_INFINITY, f64::max);
+            let max_abs = lo.abs().max(hi.abs());
+            if max_abs >= f64::MAX / 32.0 {
+                return None;
+            }
+            let padding = 256.0 * f64::EPSILON * max_abs + f64::MIN_POSITIVE;
+            let left = p.x < lo - padding;
+            if !(left || p.x > hi + padding)
+                || !p.y.is_finite()
+                || !points
+                    .iter()
+                    .all(|q| q.is_finite() && q.y.abs() < f64::MAX / 32.0)
+            {
+                return None;
+            }
+            if left {
+                return Some(0);
+            }
+
+            // At this x, every subsegment that spans the ray height
+            // contributes its signed crossing. Shared endpoints cancel.
+            let start = points[0].y;
+            let end = points[N - 1].y;
+            Some(if p.y >= start && p.y < end {
+                -1
+            } else if p.y >= end && p.y < start {
+                1
+            } else {
+                0
+            })
+        }
+        let outside_x = match self {
+            PathSeg::Line(_) => None,
+            PathSeg::Quad(q) => winding_outside_x(p, [q.p0, q.p1, q.p2]),
+            PathSeg::Cubic(c) => winding_outside_x(p, [c.p0, c.p1, c.p2, c.p3]),
+        };
+        if let Some(answer) = outside_x {
+            return answer;
+        }
+
+        let mut t0 = 0.0;
+        // These endpoint evaluations let us reject intervals before building the subsegment.
+        let mut y0 = self.eval(t0).y;
+        let mut sum = 0;
+        for t1 in self.extrema().into_iter().chain(core::iter::once(1.0)) {
+            let y1 = self.eval(t1).y;
+            if y0 != y1 && !(p.y < y0.min(y1) || p.y >= y0.max(y1)) {
+                sum += self.subsegment(t0..t1).winding_inner(p);
+            }
+            t0 = t1;
+            y0 = y1;
+        }
+        sum
     }
 
     /// Compute intersections against a line.
@@ -2213,6 +2473,116 @@ mod tests {
     }
 
     // Regression test for #531
+    fn flatten_cubic_points(cubic: CubicBez, tolerance: f64) -> Vec<Point> {
+        let mut points = Vec::new();
+        flatten(
+            [
+                PathEl::MoveTo(cubic.p0),
+                PathEl::CurveTo(cubic.p1, cubic.p2, cubic.p3),
+            ],
+            tolerance,
+            |el| match el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
+                _ => panic!("expected a polyline"),
+            },
+        );
+        points
+    }
+
+    #[test]
+    fn flatten_cubic_stays_within_tolerance() {
+        let curves = [
+            // The derivative controls project forward on every subinterval chord.
+            CubicBez::new((0.0, 0.0), (50.0, 0.0), (100.0, 80.0), (200.0, 100.0)),
+            // The projection needs to be checked after subdivision.
+            CubicBez::new((10.0, 0.0), (70.0, 120.0), (135.0, -80.0), (170.0, 3.0)),
+            CubicBez::new((0.0, 0.0), (80.0, 100.0), (-60.0, 80.0), (0.0, 0.0)),
+        ];
+        let tolerance = 1.0 / 128.0;
+        let tolerance_sq = tolerance * tolerance;
+        for cubic in curves {
+            let points = flatten_cubic_points(cubic, tolerance);
+            assert_eq!(points.first(), Some(&cubic.p0));
+            assert_eq!(points.last(), Some(&cubic.p3));
+            for i in 0..=256 {
+                let point = cubic.eval(f64::from(i) / 256.0);
+                assert!(points.windows(2).any(|pair| {
+                    Line::new(pair[0], pair[1])
+                        .nearest(point, tolerance)
+                        .distance_sq
+                        <= tolerance_sq
+                }));
+            }
+            for pair in points.windows(2) {
+                let chord = Line::new(pair[0], pair[1]);
+                for t in [0.25, 0.5, 0.75] {
+                    assert!(cubic.nearest(chord.eval(t), 1e-9).distance_sq <= tolerance_sq);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flatten_collinear_cubic_preserves_turns() {
+        // Regression for #426, including a translated copy of the same curve.
+        for x in [0.0, 1_048_576.0] {
+            let cubic = CubicBez::new(
+                (x, 10.0),
+                (x - 10.0, 10.0),
+                (x + 180.0, 10.0),
+                (x + 60.0, 10.0),
+            );
+            let tolerance = 0.25;
+            let points = flatten_cubic_points(cubic, tolerance);
+            assert_eq!(points.first(), Some(&cubic.p0));
+            assert_eq!(points.last(), Some(&cubic.p3));
+            assert!(points.iter().all(|p| p.y == 10.0));
+            // Each image is a connected interval, so compare their endpoints.
+            let bounds = ParamCurveExtrema::bounding_box(&cubic);
+            let lo = points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let hi = points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            assert!((lo - bounds.x0).abs() <= tolerance);
+            assert!((hi - bounds.x1).abs() <= tolerance);
+        }
+    }
+
+    #[test]
+    fn winding_culls_match_subsegment_crossings() {
+        let curves = [
+            PathSeg::Quad(QuadBez::new((0.0, -1.0), (0.5, 3.0), (1.0, -1.0))),
+            PathSeg::Cubic(CubicBez::new(
+                (0.0, -1.0),
+                (2.0, 5.0),
+                (-1.0, -4.0),
+                (1.0, 2.0),
+            )),
+        ];
+        for curve in curves {
+            for curve in [curve, curve.reverse()] {
+                for x in [-10.0, 0.0, 0.5, 1.0, 10.0] {
+                    for y in [
+                        -10.0,
+                        -1.0 - f64::EPSILON,
+                        -1.0,
+                        -1.0 + f64::EPSILON,
+                        0.0,
+                        1.0,
+                        2.0,
+                        10.0,
+                    ] {
+                        let point = Point::new(x, y);
+                        let expected: i32 = curve
+                            .extrema_ranges()
+                            .into_iter()
+                            .map(|range| curve.subsegment(range).winding_inner(point))
+                            .sum();
+                        assert_eq!(curve.winding(point), expected, "{curve:?} at {point:?}");
+                    }
+                }
+            }
+        }
+    }
+
     //
     // When testing the winding number of a point whose y coordinate is very
     // close (or equal to) the y coordinate of a segment's start or end, we need

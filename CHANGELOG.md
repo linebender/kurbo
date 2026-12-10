@@ -21,6 +21,7 @@ This release has an [MSRV][] of 1.85.
 
 ## Changed
 - A new algorithm for `offset::offset_cubic`, and so for stroking: 2.8 times as fast on the strokes of the Ghostscript tiger at a tolerance of 1/32, with fewer misses near cusps. ([#628][] by [@raphlinus][], [@tomcur][] and [@LaurenzV][])
+- Faster path flattening, winding queries, bounding boxes, and arc length for nearly straight cubics. Adaptive cubic flattening can emit different polyline vertices, including at turns in collinear cubics.
 
 ## Fixed
 
