@@ -13,18 +13,22 @@ use crate::{
 #[cfg(not(feature = "std"))]
 use crate::common::FloatFuncs;
 
-/// A rectangle.
+/// An axis-aligned rectangle with opposite corners at `(x0, y0)` and `(x1, y1)`.
+///
+/// The width is negative when `x1 < x0`, and the height is negative when
+/// `y1 < y0`. Use [`Rect::min_along`] and [`Rect::max_along`] to get the
+/// lesser and greater coordinates along an axis.
 #[derive(Clone, Copy, Default, PartialEq)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rect {
-    /// The minimum x coordinate (left edge).
+    /// The x coordinate of the first corner.
     pub x0: f64,
-    /// The minimum y coordinate (top edge in y-down spaces).
+    /// The y coordinate of the first corner.
     pub y0: f64,
-    /// The maximum x coordinate (right edge).
+    /// The x coordinate of the opposite corner.
     pub x1: f64,
-    /// The maximum y coordinate (bottom edge in y-down spaces).
+    /// The y coordinate of the opposite corner.
     pub y1: f64,
 }
 
@@ -32,7 +36,9 @@ impl Rect {
     /// The empty rectangle at the origin.
     pub const ZERO: Rect = Rect::new(0., 0., 0., 0.);
 
-    /// A new rectangle from minimum and maximum coordinates.
+    /// A new rectangle from two opposite corners, preserving their supplied order.
+    ///
+    /// Use [`Rect::from_points`] to order the endpoints along each axis.
     #[inline(always)]
     pub const fn new(x0: f64, y0: f64, x1: f64, y1: f64) -> Rect {
         Rect { x0, y0, x1, y1 }
@@ -171,7 +177,7 @@ impl Rect {
     /// The center point of the rectangle.
     #[inline]
     pub const fn center(&self) -> Point {
-        Point::new(0.5 * (self.x0 + self.x1), 0.5 * (self.y0 + self.y1))
+        Point::new(self.x0.midpoint(self.x1), self.y0.midpoint(self.y1))
     }
 
     /// Returns `true` if `point` lies within `self`.
@@ -641,7 +647,90 @@ impl Rect {
         self.x0.is_nan() || self.y0.is_nan() || self.x1.is_nan() || self.y1.is_nan()
     }
 
-    /// Get the members matching the given axis.
+    /// Return the signed extent of this rectangle along the given axis.
+    ///
+    /// This is equivalent to [`Rect::width`] for [`Axis::Horizontal`] and
+    /// [`Rect::height`] for [`Axis::Vertical`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kurbo::{Axis, Rect};
+    ///
+    /// let rect = Rect::new(8.0, 2.0, 4.0, 7.0);
+    /// assert_eq!(rect.extent_along(Axis::Horizontal), -4.0);
+    /// assert_eq!(rect.extent_along(Axis::Vertical), 5.0);
+    /// ```
+    #[inline]
+    pub const fn extent_along(&self, axis: Axis) -> f64 {
+        match axis {
+            Axis::Horizontal => self.width(),
+            Axis::Vertical => self.height(),
+        }
+    }
+
+    /// Return the minimum coordinate on the given axis.
+    ///
+    /// This returns the lesser endpoint even if this rectangle has negative
+    /// width or height.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kurbo::{Axis, Rect};
+    ///
+    /// let rect = Rect::new(8.0, 2.0, 4.0, 7.0);
+    /// assert_eq!(rect.min_along(Axis::Horizontal), 4.0);
+    /// assert_eq!(rect.min_along(Axis::Vertical), 2.0);
+    /// ```
+    #[inline]
+    pub const fn min_along(&self, axis: Axis) -> f64 {
+        match axis {
+            Axis::Horizontal => self.min_x(),
+            Axis::Vertical => self.min_y(),
+        }
+    }
+
+    /// Return the maximum coordinate on the given axis.
+    ///
+    /// This returns the greater endpoint even if this rectangle has negative
+    /// width or height.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kurbo::{Axis, Rect};
+    ///
+    /// let rect = Rect::new(8.0, 2.0, 4.0, 7.0);
+    /// assert_eq!(rect.max_along(Axis::Horizontal), 8.0);
+    /// assert_eq!(rect.max_along(Axis::Vertical), 7.0);
+    /// ```
+    #[inline]
+    pub const fn max_along(&self, axis: Axis) -> f64 {
+        match axis {
+            Axis::Horizontal => self.max_x(),
+            Axis::Vertical => self.max_y(),
+        }
+    }
+
+    /// Return the center coordinate on the given axis.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kurbo::{Axis, Rect};
+    ///
+    /// let rect = Rect::new(1.0, 2.0, 4.0, 8.0);
+    /// assert_eq!(rect.center_along(Axis::Horizontal), 2.5);
+    /// assert_eq!(rect.center_along(Axis::Vertical), 5.0);
+    /// ```
+    #[inline]
+    pub const fn center_along(&self, axis: Axis) -> f64 {
+        let (a, b) = self.get_coords(axis);
+        a.midpoint(b)
+    }
+
+    /// Return the two endpoint coordinates along `axis` in their stored order.
     #[inline]
     pub const fn get_coords(self, axis: Axis) -> (f64, f64) {
         match axis {
@@ -666,6 +755,29 @@ impl Rect {
             Axis::Horizontal => (self.x0, self.x1) = (v0, v1),
             Axis::Vertical => (self.y0, self.y1) = (v0, v1),
         }
+    }
+
+    /// Return a rectangle with the endpoints along the given axis replaced.
+    ///
+    /// The endpoints retain the supplied order, even when `v0 > v1`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kurbo::{Axis, Rect};
+    ///
+    /// let rect = Rect::new(1.0, 2.0, 4.0, 7.0).with_coords(
+    ///     Axis::Horizontal,
+    ///     10.0,
+    ///     3.0,
+    /// );
+    /// assert_eq!(rect, Rect::new(10.0, 2.0, 3.0, 7.0));
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const fn with_coords(mut self, axis: Axis, v0: f64, v1: f64) -> Rect {
+        self.set_coords(axis, v0, v1);
+        self
     }
 }
 
@@ -822,10 +934,18 @@ impl fmt::Display for Rect {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Point, Rect, Shape};
+    use crate::{Axis, Point, Rect, Shape};
 
     fn assert_approx_eq(x: f64, y: f64) {
         assert!((x - y).abs() < 1e-7);
+    }
+
+    #[test]
+    fn center_at_extreme_coordinates() {
+        let rect = Rect::new(f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        assert_eq!(rect.center(), Point::new(f64::MAX, f64::MIN));
+        assert_eq!(rect.center_along(Axis::Horizontal), f64::MAX);
+        assert_eq!(rect.center_along(Axis::Vertical), f64::MIN);
     }
 
     #[test]
