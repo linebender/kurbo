@@ -20,6 +20,7 @@ This release has an [MSRV][] of 1.85.
 - `offset::offset_cubic_pair`, for the offsets on both sides of a cubic at once. ([#628][] by [@raphlinus][])
 
 ## Changed
+- `Axis`, `Cap`, `CuspType`, `Join`, `SimplifyOptLevel`, and `StrokeOptLevel` now use `#[repr(u8)]`, giving these enums a fixed one-byte representation for FFI. ([#495][] by [@waywardmonkeys][])
 - A new algorithm for `offset::offset_cubic`, and so for stroking: 2.8 times as fast on the strokes of the Ghostscript tiger at a tolerance of 1/32, with fewer misses near cusps. ([#628][] by [@raphlinus][], [@tomcur][] and [@LaurenzV][])
 
 ## Fixed
@@ -294,6 +295,7 @@ Note: A changelog was not kept for or before this release
 [#488]: https://github.com/linebender/kurbo/pull/488
 [#489]: https://github.com/linebender/kurbo/pull/489
 [#490]: https://github.com/linebender/kurbo/pull/490
+[#495]: https://github.com/linebender/kurbo/pull/495
 [#496]: https://github.com/linebender/kurbo/pull/496
 [#497]: https://github.com/linebender/kurbo/pull/497
 [#499]: https://github.com/linebender/kurbo/pull/499
