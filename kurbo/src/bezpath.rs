@@ -554,6 +554,16 @@ impl Extend<PathEl> for BezPath {
 /// Proportion of tolerance budget that goes to cubic to quadratic conversion.
 const TO_QUAD_TOL: f64 = 0.1;
 
+#[inline]
+fn flatten_subdivisions(value: f64, sqrt_tol: f64) -> usize {
+    let half_value = 0.5 * value;
+    if half_value > sqrt_tol {
+        ((half_value / sqrt_tol).ceil() as usize).max(1)
+    } else {
+        1
+    }
+}
+
 /// Flatten the path, invoking the callback repeatedly.
 ///
 /// Flattening is the action of approximating a curve with a succession of line segments.
@@ -641,7 +651,7 @@ pub fn flatten(
                 if let Some(p0) = last_pt {
                     let q = QuadBez::new(p0, p1, p2);
                     let params = q.estimate_subdiv(sqrt_tol);
-                    let n = ((0.5 * params.val / sqrt_tol).ceil() as usize).max(1);
+                    let n = flatten_subdivisions(params.val, sqrt_tol);
                     if n > 1 {
                         let step = 1.0 / (n as f64);
                         let determine_t = params.prepare_mapping();
@@ -673,31 +683,33 @@ pub fn flatten(
                         sum += params.val;
                         quad_buf.push((q, params));
                     }
-                    let n = ((0.5 * sum / sqrt_remain_tol).ceil() as usize).max(1);
+                    let n = flatten_subdivisions(sum, sqrt_remain_tol);
 
-                    // Iterate through the quadratics, outputting the points of
-                    // subdivisions that fall within that quadratic.
-                    let step = sum / (n as f64);
-                    let mut i = 1;
-                    let mut val_sum = 0.0;
-                    for (q, params) in &quad_buf {
-                        let mut target = (i as f64) * step;
-                        let end = val_sum + params.val;
-                        if target < end {
-                            let determine_t = params.prepare_mapping();
-                            let recip_val = params.val.recip();
-                            while target < end {
-                                let u = (target - val_sum) * recip_val;
-                                let p = q.eval(determine_t(u));
-                                callback(PathEl::LineTo(p));
-                                i += 1;
-                                if i == n + 1 {
-                                    break;
+                    if n > 1 {
+                        // Iterate through the quadratics, outputting the points of
+                        // subdivisions that fall within that quadratic.
+                        let step = sum / (n as f64);
+                        let mut i = 1;
+                        let mut target = step;
+                        let mut val_sum = 0.0;
+                        for (q, params) in &quad_buf {
+                            let end = val_sum + params.val;
+                            if target < end {
+                                let determine_t = params.prepare_mapping();
+                                let recip_val = params.val.recip();
+                                while target < end {
+                                    let u = (target - val_sum) * recip_val;
+                                    let p = q.eval(determine_t(u));
+                                    callback(PathEl::LineTo(p));
+                                    i += 1;
+                                    target = (i as f64) * step;
+                                    if i == n + 1 {
+                                        break;
+                                    }
                                 }
-                                target = (i as f64) * step;
                             }
+                            val_sum = end;
                         }
-                        val_sum = end;
                     }
                     callback(PathEl::LineTo(p3));
                 }
@@ -1049,6 +1061,14 @@ impl ParamCurveExtrema for PathSeg {
             PathSeg::Cubic(cubic) => cubic.extrema(),
         }
     }
+
+    fn bounding_box(&self) -> Rect {
+        match self {
+            PathSeg::Line(line) => ParamCurveExtrema::bounding_box(line),
+            PathSeg::Quad(quad) => ParamCurveExtrema::bounding_box(quad),
+            PathSeg::Cubic(cubic) => ParamCurveExtrema::bounding_box(cubic),
+        }
+    }
 }
 
 impl PathSeg {
@@ -1156,10 +1176,19 @@ impl PathSeg {
     ///
     /// Cast a ray to the left and count intersections.
     fn winding(&self, p: Point) -> i32 {
-        self.extrema_ranges()
-            .into_iter()
-            .map(|range| self.subsegment(range).winding_inner(p))
-            .sum()
+        let mut t0 = 0.0;
+        // These endpoint evaluations let us reject intervals before building the subsegment.
+        let mut y0 = self.eval(t0).y;
+        let mut sum = 0;
+        for t1 in self.extrema().into_iter().chain(core::iter::once(1.0)) {
+            let y1 = self.eval(t1).y;
+            if y0 != y1 && !(p.y < y0.min(y1) || p.y >= y0.max(y1)) {
+                sum += self.subsegment(t0..t1).winding_inner(p);
+            }
+            t0 = t1;
+            y0 = y1;
+        }
+        sum
     }
 
     /// Compute intersections against a line.

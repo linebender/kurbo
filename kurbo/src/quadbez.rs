@@ -54,6 +54,7 @@ impl QuadBez {
     }
 
     /// Estimate the number of subdivisions for flattening.
+    #[inline]
     pub(crate) fn estimate_subdiv(&self, sqrt_tol: f64) -> FlattenParams {
         // Determine transformation to $y = x^2$ parabola.
         let d01 = self.p1 - self.p0;
@@ -64,21 +65,27 @@ impl QuadBez {
         let x2 = d12.dot(dd) * cross.recip();
         let scale = (cross / (dd.hypot() * (x2 - x0))).abs();
 
+        if !scale.is_finite() {
+            // A zero subdivision weight never needs the inverse mapping.
+            return FlattenParams {
+                a0: 0.0,
+                a2: 0.0,
+                val: 0.0,
+            };
+        }
+
         // Compute number of subdivisions needed.
         let a0 = approx_parabola_integral(x0);
         let a2 = approx_parabola_integral(x2);
-        let val = if scale.is_finite() {
-            let da = (a2 - a0).abs();
-            let sqrt_scale = scale.sqrt();
-            if x0.signum() == x2.signum() {
-                da * sqrt_scale
-            } else {
-                // Handle cusp case (segment contains curvature maximum)
-                let xmin = sqrt_tol / sqrt_scale;
-                sqrt_tol * da / approx_parabola_integral(xmin)
-            }
+        let da = (a2 - a0).abs();
+        let sqrt_scale = scale.sqrt();
+        // A finite scale implies neither parameter is NaN.
+        let val = if x0.is_sign_negative() == x2.is_sign_negative() {
+            da * sqrt_scale
         } else {
-            0.0
+            // Handle cusp case (segment contains curvature maximum)
+            let xmin = sqrt_tol / sqrt_scale;
+            sqrt_tol * da / approx_parabola_integral(xmin)
         };
         FlattenParams { a0, a2, val }
     }
@@ -387,13 +394,14 @@ impl ParamCurveExtrema for QuadBez {
         let d0 = self.p1 - self.p0;
         let d1 = self.p2 - self.p1;
         let dd = d1 - d0;
-        if dd.x != 0.0 {
+        // An interior extremum requires a change in direction.
+        if d0.x.is_sign_negative() != d1.x.is_sign_negative() {
             let t = -d0.x / dd.x;
             if t > 0.0 && t < 1.0 {
                 result.push(t);
             }
         }
-        if dd.y != 0.0 {
+        if d0.y.is_sign_negative() != d1.y.is_sign_negative() {
             let t = -d0.y / dd.y;
             if t > 0.0 && t < 1.0 {
                 result.push(t);
