@@ -965,7 +965,13 @@ impl<'a, T: Iterator<Item = PathEl>> DashIterator<'a, T> {
         } else if self.dash_remaining < self.seg_remaining {
             // next transition is a dash transition
             let seg = self.current_seg.subsegment(self.t..1.0);
-            let t1 = seg.inv_arclen(self.dash_remaining, DASH_ACCURACY);
+            // Avoid asking inv_arclen for a zero length on a subsegment that
+            // may be so short that its computed arc length rounds to zero.
+            let t1 = if self.dash_remaining == 0.0 {
+                0.0
+            } else {
+                seg.inv_arclen(self.dash_remaining, DASH_ACCURACY)
+            };
             if self.is_active {
                 let subseg = seg.subsegment(0.0..t1);
                 result = if self.dash_remaining == 0.0 {
@@ -1224,6 +1230,26 @@ mod tests {
             for &x in gaps {
                 assert_eq!(stroked.winding((x, 0.0).into()), 0, "{svg} at {x}");
             }
+        }
+    }
+
+    // A zero-length dash at a rounding-sized remainder before the end of a
+    // segment must not ask inv_arclen for a zero distance on a degenerate
+    // subsegment.
+    #[test]
+    fn zero_length_dash_near_segment_end_is_finite() {
+        let a = Point::new(424.71288728233486, 60.87757871041224);
+        let b = Point::new(429.6871127176651, 57.522421289587754);
+        let path = BezPath::from_vec(vec![PathEl::MoveTo(a), PathEl::LineTo(b)]);
+        let dashed = dash(path.iter(), 0.0, &[6.0, 0.0, 2.0, 3.0]);
+
+        for el in dashed {
+            let point = match el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => p,
+                PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => p,
+                PathEl::ClosePath => continue,
+            };
+            assert!(point.is_finite(), "non-finite dash element: {el:?}");
         }
     }
 
