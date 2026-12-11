@@ -394,7 +394,7 @@ struct CubicSpan {
     c: CubicBez,
     /// The first derivative of `c`.
     q: QuadBez,
-    /// The knots of the arc length table, indexing into [`MeasuredCurve::table`].
+    /// The knots of the arc length table, indexing into [`MeasuredCurve::knots`].
     ///
     /// These increase in parameter and arc length. A range of the table of the curve.
     knots: core::ops::Range<usize>,
