@@ -806,13 +806,13 @@ mod tests {
         wiggle.curve_to((499.0, 200.0), (301.0, 200.0), (500.0, 0.0));
         wiggle.quad_to((600.0, -300.0), (610.0, 0.0));
         for path in [mixed_path(), wiggle] {
-            let exact: f64 = path.segments().map(|seg| seg.arclen(1e-13)).sum();
+            let expected: f64 = path.segments().map(|seg| seg.arclen(1e-13)).sum();
             for tolerance in [10.0, 0.1, 1e-3, 1e-6, 1e-9] {
                 let curve = curve_of(&path, tolerance);
-                let error = (curve.length() - exact).abs();
+                let error = (curve.length() - expected).abs();
                 assert!(error <= tolerance, "{error} > {tolerance}");
                 for i in 0..=100 {
-                    let s = i as f64 / 100.0 * exact;
+                    let s = i as f64 / 100.0 * expected;
                     let (point, _) = reference(&path, s);
                     assert_near(curve.frame(s).point, point, tolerance);
                 }
@@ -961,12 +961,12 @@ mod tests {
             let mut path = BezPath::new();
             path.move_to(c.p0);
             path.curve_to(c.p1, c.p2, c.p3);
-            let exact = c.arclen(1e-12);
+            let expected = c.arclen(1e-12);
             for tolerance in [1e-3, 0.0, -1.0, f64::NAN, f64::INFINITY] {
                 let curve = curve_of(&path, tolerance);
                 let bound = if tolerance > 0.0 { tolerance } else { 1e-9 };
                 if bound.is_finite() {
-                    let error = (curve.length() - exact).abs();
+                    let error = (curve.length() - expected).abs();
                     assert!(error <= bound, "{error} for {c:?} at {tolerance}");
                 }
                 for i in -5..=25 {
@@ -976,7 +976,7 @@ mod tests {
                     let speed = frame.tangent.hypot();
                     assert!((speed - 1.0).abs() < 1e-12, "{c:?} at {s}");
                     if bound.is_finite() && (0..=20).contains(&i) {
-                        let t = c.inv_arclen(s.min(exact), 1e-12);
+                        let t = c.inv_arclen(s.min(expected), 1e-12);
                         assert_near(frame.point, c.eval(t), bound.max(1e-6));
                     }
                 }
