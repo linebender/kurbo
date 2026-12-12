@@ -28,6 +28,7 @@ This release has an [MSRV][] of 1.85.
 - `dash` no longer emits spurious zero-length segments at exact dash boundaries and preserves intentional zero-length dashes. ([#597][] by [@waywardmonkeys][])
 - `common::solve_itp` no longer overflows or loops forever when the requested `epsilon` is below floating point resolution. Fixes hangs in `fit_to_bezpath_opt` and `ParamCurveArclen::inv_arclen` on some inputs. ([#609][] by [@raphlinus][])
 - Fixed a stack overflow in `CubicBez::approx_spline` and `cubics_to_quadratic_splines` when the approximation error equals the requested tolerance. Both functions now compute the number of quadratic segments before building a multi-segment spline. ([#625][] by [@behdad][])
+- `dash` and `stroke` no longer hang when a dash length is negative. Negative lengths are now treated as zero. ([#634][] by [@LaurenzV][])
 
 ## [0.13.1][] (2026-05-13)
 
@@ -333,6 +334,7 @@ Note: A changelog was not kept for or before this release
 [#609]: https://github.com/linebender/kurbo/pull/609
 [#625]: https://github.com/linebender/kurbo/pull/625
 [#628]: https://github.com/linebender/kurbo/pull/628
+[#634]: https://github.com/linebender/kurbo/pull/634
 
 [Unreleased]: https://github.com/linebender/kurbo/compare/v0.13.1...HEAD
 [0.13.1]: https://github.com/linebender/kurbo/releases/tag/v0.13.1
