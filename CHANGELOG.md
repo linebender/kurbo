@@ -28,7 +28,7 @@ This release has an [MSRV][] of 1.85.
 - `dash` no longer emits spurious zero-length segments at exact dash boundaries and preserves intentional zero-length dashes. ([#597][] by [@waywardmonkeys][])
 - `common::solve_itp` no longer overflows or loops forever when the requested `epsilon` is below floating point resolution. Fixes hangs in `fit_to_bezpath_opt` and `ParamCurveArclen::inv_arclen` on some inputs. ([#609][] by [@raphlinus][])
 - Fixed a stack overflow in `CubicBez::approx_spline` and `cubics_to_quadratic_splines` when the approximation error equals the requested tolerance. Both functions now compute the number of quadratic segments before building a multi-segment spline. ([#625][] by [@behdad][])
-- `dash` and `stroke` no longer hang or produce unbounded output when a dash length is negative. Such patterns are now treated as undashed. ([#634][] by [@LaurenzV][])
+- `dash` and `stroke` no longer hang when a dash length is negative. Negative lengths are now treated as zero. ([#634][] by [@LaurenzV][])
 
 ## [0.13.1][] (2026-05-13)
 

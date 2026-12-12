@@ -798,8 +798,8 @@ const DASH_ACCURACY: f64 = 1e-6;
 /// it requires internal state and may allocate.
 ///
 /// Zero-length dashes are emitted as `MoveTo(p)` followed by `LineTo(p)` so
-/// downstream strokers can apply caps. Patterns whose total length is zero or
-/// that contain a negative length are treated as undashed.
+/// downstream strokers can apply caps. Negative lengths are treated as zero,
+/// and patterns whose total length is zero are treated as undashed.
 ///
 /// Accuracy is currently hard-coded to 1e-6. This is better than generally
 /// expected, and care is taken to get cusps correct, among other things.
@@ -818,7 +818,7 @@ fn dash_iter<'a>(
     stable_dash_order: bool,
 ) -> DashIterator<'a, impl Iterator<Item = PathEl> + 'a> {
     // Ensure that offset is positive and minimal by normalization using period
-    let period: f64 = dashes.iter().sum();
+    let period: f64 = dashes.iter().map(|dash| dash.max(0.0)).sum();
     // The SVG spec requires odd-length dash arrays to be doubled to become even-length:
     // <https://www.w3.org/TR/SVG11/painting.html#StrokeDasharrayProperty>
     // This prevents gaps and dashes from swapping with one another as the offset increases.
@@ -830,18 +830,18 @@ fn dash_iter<'a>(
     let pass_through = period == 0.0
         || !period.is_finite()
         || !dash_offset.is_finite()
-        || dashes.iter().any(|dash| *dash < 0.0);
+        || dashes.iter().any(|dash| dash.is_nan());
     let (dash_ix, dash_remaining, is_active) = if pass_through {
         (0, 0.0, true)
     } else {
         let dash_offset = dash_offset.rem_euclid(period);
         let mut dash_ix = 0;
-        let mut dash_remaining = dashes[dash_ix] - dash_offset;
+        let mut dash_remaining = dashes[dash_ix].max(0.0) - dash_offset;
         let mut is_active = true;
         // Find place in dashes array for initial offset.
-        while dash_remaining < 0.0 || (dash_remaining == 0.0 && dashes[dash_ix] != 0.0) {
+        while dash_remaining < 0.0 || (dash_remaining == 0.0 && dashes[dash_ix] > 0.0) {
             dash_ix = (dash_ix + 1) % dashes.len();
-            dash_remaining += dashes[dash_ix];
+            dash_remaining += dashes[dash_ix].max(0.0);
             is_active = !is_active;
         }
         (dash_ix, dash_remaining, is_active)
@@ -880,7 +880,7 @@ impl<'a, T: Iterator<Item = PathEl>> DashIterator<'a, T> {
         if self.dash_ix == self.dashes.len() {
             self.dash_ix = 0;
         }
-        self.dash_remaining = self.dashes[self.dash_ix];
+        self.dash_remaining = self.dashes[self.dash_ix].max(0.0);
     }
 
     fn reset_subpath_tracking(&mut self) {
@@ -1333,9 +1333,7 @@ mod tests {
         let expected = stroke(&path, &solid, &StrokeOpts::default(), 0.001);
         for (offset, pattern) in [
             (0.0, [0.0, 0.0]),
-            (0.0, [1.0, -1.0]),
-            (0.0, [-3.0, 2.0]),
-            (0.0, [-3.0, 5.0]),
+            (0.0, [-1.0, -2.0]),
             (f64::NAN, [1.0, 1.0]),
             (0.0, [1.0, f64::NAN]),
         ] {
@@ -1346,6 +1344,39 @@ mod tests {
                 stroke(&path, &style, &StrokeOpts::default(), 0.001),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn negative_dash_lengths_are_zero() {
+        let path = BezPath::from_svg("M0 0 L10 0 M20 0 Q25 5 30 0").unwrap();
+        let style = Stroke::new(4.0).with_caps(Square);
+        for offset in [0.0, 1.5, -4.0] {
+            for (negative, clamped) in [
+                ([-3.0, 2.0], [0.0, 2.0]),
+                ([-3.0, 5.0], [0.0, 5.0]),
+                ([1.0, -1.0], [1.0, 0.0]),
+                ([f64::NEG_INFINITY, 3.0], [0.0, 3.0]),
+            ] {
+                assert_eq!(
+                    dash(path.iter(), offset, &negative).collect::<Vec<_>>(),
+                    dash(path.iter(), offset, &clamped).collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    stroke(
+                        &path,
+                        &style.clone().with_dashes(offset, negative),
+                        &StrokeOpts::default(),
+                        0.001
+                    ),
+                    stroke(
+                        &path,
+                        &style.clone().with_dashes(offset, clamped),
+                        &StrokeOpts::default(),
+                        0.001
+                    )
+                );
+            }
         }
     }
 
