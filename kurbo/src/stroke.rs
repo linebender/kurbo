@@ -798,8 +798,8 @@ const DASH_ACCURACY: f64 = 1e-6;
 /// it requires internal state and may allocate.
 ///
 /// Zero-length dashes are emitted as `MoveTo(p)` followed by `LineTo(p)` so
-/// downstream strokers can apply caps. Patterns whose total length is zero are
-/// treated as undashed.
+/// downstream strokers can apply caps. Patterns whose total length is zero or
+/// that contain a negative length are treated as undashed.
 ///
 /// Accuracy is currently hard-coded to 1e-6. This is better than generally
 /// expected, and care is taken to get cusps correct, among other things.
@@ -827,7 +827,10 @@ fn dash_iter<'a>(
     } else {
         period
     };
-    let pass_through = period == 0.0 || !period.is_finite() || !dash_offset.is_finite();
+    let pass_through = period == 0.0
+        || !period.is_finite()
+        || !dash_offset.is_finite()
+        || dashes.iter().any(|dash| *dash < 0.0);
     let (dash_ix, dash_remaining, is_active) = if pass_through {
         (0, 0.0, true)
     } else {
@@ -1331,6 +1334,8 @@ mod tests {
         for (offset, pattern) in [
             (0.0, [0.0, 0.0]),
             (0.0, [1.0, -1.0]),
+            (0.0, [-3.0, 2.0]),
+            (0.0, [-3.0, 5.0]),
             (f64::NAN, [1.0, 1.0]),
             (0.0, [1.0, f64::NAN]),
         ] {
