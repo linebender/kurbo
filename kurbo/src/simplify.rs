@@ -209,16 +209,21 @@ impl ParamCurveFit for SimplifyBezPath {
         }
         let c = self.0[i].c;
         let p = c.eval(t0);
-        // The derivative is zero at an endpoint that has a control point on it, as
-        // both endpoints of a line do (see `PathSeg::to_cubic`). The curve still has
-        // a tangent there, and `simplify_bezpath` finds corners with the same method.
-        let tangent = if t0 == 0.0 {
-            PathSeg::Cubic(c).tangents().0
-        } else if t0 == 1.0 {
-            PathSeg::Cubic(c).tangents().1
-        } else {
-            c.deriv().eval(t0).to_vec2()
-        };
+        let mut tangent = c.deriv().eval(t0).to_vec2();
+        if tangent == Vec2::ZERO {
+            // The derivative is zero at endpoints whose adjacent control points are coincident. The
+            // curve still has a well-defined tangent there: the limit of the direction of the
+            // derivative. That's the the direction to the next non-coincident control point. Note
+            // that the tangent direction then is continuous, but the magnitude is not.
+            //
+            // This is propertional to the first non-zero of the second or third derivatives.
+            let first_nonzero = |a: Vec2, b: Vec2| if a != Vec2::ZERO { a } else { b };
+            if t0 == 0.0 {
+                tangent = first_nonzero(c.p2 - c.p0, c.p3 - c.p0);
+            } else if t0 == 1.0 {
+                tangent = first_nonzero(c.p3 - c.p1, c.p3 - c.p0);
+            }
+        }
         CurveFitSample { p, tangent }
     }
 
@@ -389,7 +394,7 @@ impl SimplifyOptions {
 
 #[cfg(test)]
 mod tests {
-    use crate::{BezPath, ParamCurveFit, PathSeg, Point, Vec2};
+    use crate::{Affine, BezPath, ParamCurveFit, PathSeg, Point, Vec2};
 
     use super::{SimplifyBezPath, SimplifyOptLevel, SimplifyOptions, simplify_bezpath};
 
@@ -456,15 +461,18 @@ mod tests {
         path.line_to((100., 200.));
         path.quad_to((100., 200.), (100., 300.));
         path.curve_to((100., 400.), (0., 400.), (0., 400.));
-        let source = SimplifyBezPath::new(&path);
         // The path is smooth, so there is one tangent at each segment boundary,
         // whichever side it is sampled from.
         let tangents = [(1., 0.), (0., 1.), (0., 1.), (0., 1.), (-1., 0.)];
-        for (i, tangent) in tangents.into_iter().enumerate() {
-            let t = i as f64 / 4.0;
-            for sign in [-1.0, 1.0] {
-                let sample = source.sample_pt_tangent(t, sign);
-                assert_same_direction(sample.tangent, tangent.into());
+        // The tangents do not depend on the size of the path.
+        for scale in [1.0, 1e-9] {
+            let source = SimplifyBezPath::new(Affine::scale(scale) * &path);
+            for (i, tangent) in tangents.into_iter().enumerate() {
+                let t = i as f64 / 4.0;
+                for sign in [-1.0, 1.0] {
+                    let sample = source.sample_pt_tangent(t, sign);
+                    assert_same_direction(sample.tangent, tangent.into());
+                }
             }
         }
     }
