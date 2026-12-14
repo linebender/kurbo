@@ -20,16 +20,20 @@ use crate::{
 #[cfg(not(feature = "std"))]
 use crate::common::FloatFuncs;
 
-/// The number of times the arc length tables for cubics are bisected to start with.
+/// The minimum depth to which we bisect a cubic's parameter range to build [`CubicSpan::knots`].
+///
+/// Every cubic gets at least `2^TABLE_MIN_DEPTH` intervals. This trades off build time against
+/// query speed.
 const TABLE_MIN_DEPTH: usize = 3;
 
-/// The largest number of times the arc length tables for cubics are bisected.
+/// The maximum depth to which we bisect a cubic's parameter range to build [`CubicSpan::knots`].
 const TABLE_MAX_DEPTH: usize = 27;
 
-/// The accuracy of the arc length of a cubic below which we do not refine it, relative to the
-/// length of its control polygon.
+/// The tightest arc length tolerance of a cubic, relative to the length of the cubic's control
+/// polygon.
 ///
-/// Higher accuracy than this starts to get into f64 rounding errors.
+/// If a user requests a tighter tolerance, we replace it by this. Higher accuracy starts to get
+/// into f64 rounding errors.
 const ARCLEN_FLOOR: f64 = 1e-12;
 
 /// A curve parametrized by arc length.
@@ -37,11 +41,12 @@ const ARCLEN_FLOOR: f64 = 1e-12;
 /// [`Self::frame`] gives the point on the curve at a distance `s` along it (the arc length), and
 /// the direction of the curve at that point.
 ///
-/// In the following, `G(s)` is the point at an arc length `s`, `T(s)` is the unit tangent there,
-/// and `N(s)` the unit normal (`T(s)` rotated by a quarter from the x-axis towards positive y).
+/// In the following, `G(s)` is the point at an arc length `s`, `T(s)` is the unit tangent at that
+/// point, and `N(s)` the unit normal (`T(s)` rotated by a quarter turn from the x-axis towards
+/// positive y).
 ///
 /// - [`CurveFrame::to_affine`] is the transform that takes the origin to `G(s)` and the x-axis to
-///   the tangent there. I.e., it moves a shape at the origin onto the curve.
+///   the tangent at that point. I.e., it moves a shape at the origin onto the curve.
 /// - [`CurveFrame::offset`] maps `(s, d) => G(s) + d N(s)`, which bends a shape along the curve.
 ///   Lengths along the curve are preserved (i..e, where `d = 0`), and are otherwise stretched or
 ///   compressed away from it.
@@ -58,7 +63,7 @@ const ARCLEN_FLOOR: f64 = 1e-12;
 /// # Corners
 ///
 /// Where two segments of a curve meet at an angle, the tangent is that of the second segment.
-/// Mapping by [`CurveFrame::offset`] is not continuous there.
+/// Tangents are not continuous at such corners.
 ///
 /// # Examples
 ///
@@ -76,7 +81,7 @@ const ARCLEN_FLOOR: f64 = 1e-12;
 /// assert!(frame.point.distance(Point::new(125.0, 0.0)) < 1e-9);
 /// assert_eq!(frame.tangent, Vec2::new(1.0, 0.0));
 ///
-/// // A shape at the origin moved onto the path there.
+/// // A shape at the origin moved onto the path.
 /// let marker = Rect::new(-2.0, -2.0, 2.0, 2.0).to_path(0.1);
 /// let placed_marker = frame.to_affine() * &marker;
 /// ```
@@ -84,9 +89,9 @@ const ARCLEN_FLOOR: f64 = 1e-12;
 pub struct MeasuredCurve {
     /// The spans in order.
     spans: Vec<Span>,
-    /// The arc length knots of all cubic spans, indexed by [`CubicSpan::knots`].
+    /// The arc length knots of all cubic spans. See [`CubicSpan::knots`].
     knots: Vec<ArclenKnot>,
-    /// The arc length of the curve.
+    /// The total arc length of the curve.
     length: f64,
     closed: bool,
 }
@@ -104,7 +109,7 @@ impl MeasuredCurve {
         tolerance: f64,
     ) -> impl Iterator<Item = Self> {
         let mut elements = path.into_iter().fuse().peekable();
-        // The start of the current subpath, and the current point.
+        // A tuple of the current subpath's start and the current point.
         let mut current: Option<(Point, Point)> = None;
         core::iter::from_fn(move || {
             while elements.peek().is_some() {
@@ -135,7 +140,7 @@ impl MeasuredCurve {
                         break;
                     }
                 }
-                // A subpath without length is skipped.
+                // Skip subpaths without length.
                 let curve = Self::from_segments(&segments, closed, tolerance);
                 if curve.is_some() {
                     return curve;
@@ -145,7 +150,7 @@ impl MeasuredCurve {
         })
     }
 
-    /// The curve of the subpath with the given segments, or `None` if it has no length.
+    /// The curve of the subpath with the given segments. `None` if the subpath has no length.
     fn from_segments(segments: &[PathSeg], closed: bool, tolerance: f64) -> Option<Self> {
         let curves = segments
             .iter()
@@ -184,8 +189,9 @@ impl MeasuredCurve {
     ///
     /// Angles are measured in radians from the positive x-axis toward the positive y-axis. The
     /// normal points to the center, so that `curve.frame(s).offset(y)` maps points with negative
-    /// `y` to the outside of the circle. See [`Self::reversed`] for the other direction of travel,
-    /// which maps them to the inside.
+    /// `y` to the outside of the circle.
+    ///
+    /// Use [`Self::reversed`] for the reverse direction.
     pub fn from_circle(circle: Circle, start_angle: f64) -> Self {
         let radius = circle.radius.abs();
         let length = core::f64::consts::TAU * radius;
@@ -207,7 +213,7 @@ impl MeasuredCurve {
         }
     }
 
-    /// The same curve, traveled in the other direction.
+    /// Travel the curve in the other direction.
     ///
     /// The point at arc length `s` of the result is the point at `self.length() - s` of `self`, and
     /// the normal points to the other side.
@@ -261,7 +267,7 @@ impl MeasuredCurve {
         self.closed
     }
 
-    /// The point on the curve at arc length `s`, and the unit tangent there.
+    /// The point on the curve at arc length `s`, and the unit tangent at that point.
     ///
     /// See the docs on [Self] about arc lengths outside of the subpath and tangents at a corner.
     pub fn frame(&self, s: f64) -> CurveFrame {
@@ -293,7 +299,7 @@ impl MeasuredCurve {
     }
 }
 
-/// A point on a curve and the direction of the curve there.
+/// A point on a curve and the direction of the curve at that point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CurveFrame {
     /// The point on the curve.
@@ -395,8 +401,6 @@ struct CubicSpan {
     /// The first derivative of `c`.
     q: QuadBez,
     /// The knots of the arc length table, indexing into [`MeasuredCurve::knots`].
-    ///
-    /// These increase in parameter and arc length. A range of the table of the curve.
     knots: core::ops::Range<usize>,
 }
 
@@ -577,14 +581,13 @@ fn gauss_arclen(q: &QuadBez, t0: f64, t1: f64) -> (f64, f64) {
     (sum * half, (est.powi(3) * 2.5e-6).min(3e-2) * lp_lc)
 }
 
-/// Appends the knots of the arc length table of the cubic with derivative `q` to `knots`, for the
-/// parameter range from `a` to `b`. This bisects until [`gauss_arclen`] is within `eps` over the
-/// range.
+/// Appends arc length table knots of the cubic with derivative `q` to `knots`, for the parameter
+/// range from `a` to `b`. This bisects until [`gauss_arclen`] is within `eps` over the range.
 ///
-/// See also [`CubicSpan`]
+/// See also [`CubicSpan`].
 fn push_knots(q: &QuadBez, a: f64, b: f64, eps: f64, depth: usize, knots: &mut Vec<ArclenKnot>) {
     let (len, error) = gauss_arclen(q, a, b);
-    // Written so that degenerate cases also end the recursion (NaN or an error of zero at an `eps`
+    // Written so that degenerate cases also end the recursion (NaN, or an error of zero at an `eps`
     // of zero).
     if depth >= TABLE_MIN_DEPTH && (depth >= TABLE_MAX_DEPTH || !(error > eps)) {
         let start = knots[knots.len() - 1].s;
@@ -600,10 +603,10 @@ fn push_knots(q: &QuadBez, a: f64, b: f64, eps: f64, depth: usize, knots: &mut V
     }
 }
 
-/// Whether `c` is a line, traveled without turning back.
+/// Whether `c` is a line.
 fn is_straight(c: &CubicBez) -> bool {
-    // We consider the cubic to be a line if the largest distance of its inner control points from
-    // its chord, as a fraction of the length of the chord, is less than or equal to this.
+    // We consider the cubic to be a line if the largest distance of its inner control points to the
+    // chord, as a fraction of the length of the chord, is less than or equal to this.
     const STRAIGHT_EPSILON: f64 = 1e-12;
     let chord = c.p3 - c.p0;
     let limit = STRAIGHT_EPSILON * chord.hypot2();
@@ -617,7 +620,7 @@ fn is_straight(c: &CubicBez) -> bool {
 }
 
 impl SpanKind {
-    /// The span of the line from `p0` to `p1` and its length.
+    /// The line from `p0` to `p1` and its length.
     fn line(p0: Point, p1: Point) -> (Self, f64) {
         let d = p1 - p0;
         let len = d.hypot();
@@ -639,8 +642,8 @@ impl SpanKind {
 impl Span {
     /// The point and the unit tangent at arc length `s` from the start of the span.
     ///
-    /// `s` should be between `0` and the arc length of the span. It may be outside that range by a
-    /// rounding error, so it doesn't fail outside that range, but it does become inaccurate.
+    /// `s` should be between `0` and the arc length of the span. `s` may be outside that range by a
+    /// rounding error, but the result becomes increasingly inaccurate.
     #[inline(always)]
     fn frame(&self, s: f64, table: &[ArclenKnot]) -> CurveFrame {
         match self.kind {
