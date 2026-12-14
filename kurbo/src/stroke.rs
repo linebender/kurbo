@@ -798,8 +798,9 @@ const DASH_ACCURACY: f64 = 1e-6;
 /// it requires internal state and may allocate.
 ///
 /// Zero-length dashes are emitted as `MoveTo(p)` followed by `LineTo(p)` so
-/// downstream strokers can apply caps. Negative lengths are treated as zero,
-/// and patterns whose total length is zero are treated as undashed.
+/// downstream strokers can apply caps. Negative lengths are invalid and have
+/// no defined meaning. They are currently treated as zero. Patterns whose
+/// total length is zero are treated as undashed.
 ///
 /// Accuracy is currently hard-coded to 1e-6. This is better than generally
 /// expected, and care is taken to get cusps correct, among other things.
