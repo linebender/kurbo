@@ -208,10 +208,11 @@ impl ParamCurveFit for SimplifyBezPath {
         let p = c.eval(t0);
         let mut tangent = c.deriv().eval(t0).to_vec2();
         if tangent == Vec2::ZERO {
-            // The derivative is zero at endpoints whose adjacent control points are coincident. The
-            // curve still has a well-defined tangent there: the limit of the direction of the
-            // derivative. That's the the direction to the next non-coincident control point. Note
-            // that the tangent direction then is continuous, but the magnitude is not.
+            // The derivative can be zero. That's particularly problematic for us at endpoints,
+            // where it happens when adjacent control points are coincident. The curve still has a
+            // well-defined tangent there: the limit of the direction of the derivative. That's the
+            // the direction to the next non-coincident control point. Note that the tangent
+            // direction then is continuous, but the magnitude is not.
             //
             // This is proportional to the first non-zero of the second or third derivatives.
             let first_nonzero = |a: Vec2, b: Vec2| if a != Vec2::ZERO { a } else { b };
