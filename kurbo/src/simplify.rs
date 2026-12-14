@@ -213,7 +213,7 @@ impl ParamCurveFit for SimplifyBezPath {
             // derivative. That's the the direction to the next non-coincident control point. Note
             // that the tangent direction then is continuous, but the magnitude is not.
             //
-            // This is propertional to the first non-zero of the second or third derivatives.
+            // This is proportional to the first non-zero of the second or third derivatives.
             let first_nonzero = |a: Vec2, b: Vec2| if a != Vec2::ZERO { a } else { b };
             if t0 == 0.0 {
                 tangent = first_nonzero(c.p2 - c.p0, c.p3 - c.p0);
