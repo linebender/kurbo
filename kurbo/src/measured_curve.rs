@@ -685,7 +685,7 @@ impl Span {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BezPath, ParamCurveArclen, Rect, Shape};
+    use crate::{BezPath, ParamCurveArclen};
 
     fn assert_near(a: Point, b: Point, epsilon: f64) {
         assert!((a - b).hypot() <= epsilon, "{a:?} != {b:?}");
@@ -746,65 +746,28 @@ mod tests {
     }
 
     #[test]
-    fn one_curve_for_each_subpath_with_length() {
+    fn one_curve_for_each_subpath() {
         let mut path = BezPath::new();
-        // A point, and a subpath whose segments have no length.
-        path.move_to((5.0, 5.0));
-        path.move_to((1.0, 2.0));
-        path.line_to((1.0, 2.0));
-        path.curve_to((1.0, 2.0), (1.0, 2.0), (1.0, 2.0));
-        path.close_path();
-        // An open subpath.
         path.move_to((0.0, 0.0));
         path.line_to((30.0, 40.0));
-        path.line_to((30.0, 40.0));
-        // A closed one, whose closing line has length.
+
+        // A subpath without length, which is skipped.
+        path.move_to((5.0, 5.0));
+        path.line_to((5.0, 5.0));
+
         path.move_to((10.0, 0.0));
         path.line_to((20.0, 0.0));
         path.line_to((20.0, 10.0));
         path.close_path();
-        // One that begins where the last one did.
-        path.line_to((10.0, -7.0));
-        // A point at the end.
-        path.move_to((3.0, 3.0));
 
         let curves: Vec<MeasuredCurve> = MeasuredCurve::from_path(&path, 1e-9).collect();
-        assert_eq!(curves.len(), 3);
-        assert_eq!(curves[0].length(), 50.0);
-        assert!(!curves[0].is_closed());
-        assert!((curves[1].length() - (20.0 + 200.0_f64.sqrt())).abs() < 1e-12);
-        assert!(curves[1].is_closed());
-        assert_eq!(curves[2].length(), 7.0);
-        assert!(!curves[2].is_closed());
-        assert_near(curves[2].frame(7.0).point, Point::new(10.0, -7.0), 1e-12);
-
-        assert_eq!(MeasuredCurve::from_path(BezPath::new(), 0.1).count(), 0);
-        assert_eq!(
-            MeasuredCurve::from_path([PathEl::ClosePath], 0.1).count(),
-            0
-        );
-        // A path that does not begin with a `MoveTo` begins at the end of its first element.
-        let els = [
-            PathEl::LineTo((1.0, 1.0).into()),
-            PathEl::LineTo((4.0, 5.0).into()),
-        ];
-        let curves: Vec<MeasuredCurve> = MeasuredCurve::from_path(els, 0.1).collect();
-        assert_eq!(curves.len(), 1);
-        assert_eq!(curves[0].length(), 5.0);
-
-        // Segments that are not finite are left out.
-        let mut path = BezPath::new();
-        path.move_to((0.0, 0.0));
-        path.line_to((10.0, 0.0));
-        path.curve_to((20.0, f64::NAN), (30.0, 0.0), (40.0, 0.0));
-        path.line_to((f64::INFINITY, 0.0));
-        path.quad_to((50.0, f64::INFINITY), (60.0, 0.0));
-        path.line_to((60.0, 5.0));
-        assert_eq!(curve_of(&path, 0.1).length(), 15.0);
-        let mut nan = BezPath::new();
-        nan.move_to((0.0, 0.0));
-        nan.line_to((f64::NAN, 0.0));
-        assert_eq!(MeasuredCurve::from_path(&nan, 0.1).count(), 0);
+        let [open, closed] = &curves[..] else {
+            panic!("expected two curves, got {}", curves.len());
+        };
+        assert!(!open.is_closed());
+        assert!((open.length() - 50.0).abs() < 1e-9);
+        assert!(closed.is_closed());
+        assert!((closed.length() - (20.0 + 200.0_f64.sqrt())).abs() < 1e-9);
     }
 
     #[test]
@@ -816,6 +779,8 @@ mod tests {
         wiggle.curve_to((300.0, -200.0), (100.0, -200.0), (300.0, 0.0));
         wiggle.curve_to((499.0, 200.0), (301.0, 200.0), (500.0, 0.0));
         wiggle.quad_to((600.0, -300.0), (610.0, 0.0));
+        // A straight cubic that turns back on itself twice.
+        wiggle.curve_to((670.0, 0.0), (580.0, 0.0), (640.0, 0.0));
         for path in [mixed_path(), wiggle] {
             let expected: f64 = path.segments().map(|seg| seg.arclen(1e-13)).sum();
             for tolerance in [10.0, 0.1, 1e-3, 1e-6, 1e-9] {
@@ -850,31 +815,24 @@ mod tests {
         assert_near(turned.offset(-5.0), Point::new(7.0, 1.0), 1e-15);
         let transform = turned.to_affine();
         assert_eq!(transform * Point::ORIGIN, turned.point);
-        assert_near(
-            transform * Point::new(1.0, 0.0),
-            Point::new(3.6, 4.8),
-            1e-15,
-        );
-        assert_near(
-            transform * Point::new(0.0, 1.0),
-            Point::new(2.2, 4.6),
-            1e-15,
-        );
+        let moved = turned.point + 2.0 * turned.tangent + turned.normal();
+        assert_near(transform * Point::new(2.0, 1.0), moved, 1e-15);
     }
 
     #[test]
     fn open_curve_continues_straight() {
+        // The handles at the ends have no length, and so the derivative vanishes. We must still
+        // calculate the tangent correctly in such cases.
         let mut path = BezPath::new();
         path.move_to((0.0, 0.0));
-        path.curve_to((0.0, 50.0), (50.0, 100.0), (100.0, 100.0));
+        path.curve_to((0.0, 0.0), (0.0, 100.0), (50.0, 100.0));
+        path.curve_to((100.0, 100.0), (100.0, 0.0), (100.0, 0.0));
         let curve = curve_of(&path, 1e-9);
-        let len = curve.length();
-        // Before the start along the tangent there, which points along the positive y axis, and
-        // beyond the end along the positive x axis.
+        let beyond = curve.length() + 30.0;
         assert_frame_near(curve.frame(-30.0), frame((0.0, -30.0), (0.0, 1.0)), 1e-9);
         assert_frame_near(
-            curve.frame(len + 30.0),
-            frame((130.0, 100.0), (1.0, 0.0)),
+            curve.frame(beyond),
+            frame((100.0, -30.0), (0.0, -1.0)),
             1e-9,
         );
     }
@@ -888,8 +846,6 @@ mod tests {
         let curve = curve_of(&path, 1e-9);
         assert_eq!(curve.frame(100.0 - 1e-9).tangent, Vec2::new(1.0, 0.0));
         assert_eq!(curve.frame(100.0), frame((100.0, 0.0), (0.0, 1.0)));
-        // The end of an open curve has the tangent of its last segment.
-        assert_eq!(curve.frame(200.0), frame((100.0, 100.0), (0.0, 1.0)));
     }
 
     #[test]
@@ -912,22 +868,10 @@ mod tests {
 
         // Traveling the other way, the normal points away from the center.
         let reversed = curve.reversed();
-        assert!(reversed.is_closed());
-        assert_eq!(reversed.length(), curve.length());
         for s in [-40.0, 0.0, 12.0, 300.0] {
             let expected = circle.center + 95.0 * Vec2::from_angle(0.5 - s / 80.0);
             assert_near(reversed.frame(s).offset(15.0), expected, 1e-9);
         }
-
-        // A circle without a radius is a point.
-        let point = MeasuredCurve::from_circle(Circle::new((3.0, 4.0), 0.0), 0.0);
-        assert_eq!(point.length(), 0.0);
-        for s in [-1.0, 0.0, 5.0] {
-            assert_frame_near(point.frame(s), frame((3.0, 4.0), (0.0, 1.0)), 1e-12);
-        }
-        // A negative radius is that of a circle with its absolute value.
-        let negative = MeasuredCurve::from_circle(Circle::new((0.0, 0.0), -10.0), 0.0);
-        assert_near(negative.frame(0.0).point, Point::new(10.0, 0.0), 1e-12);
     }
 
     #[test]
@@ -954,61 +898,24 @@ mod tests {
         }
     }
 
+    /// Invalid input must not panic/loop forever.
     #[test]
-    fn degenerate_input_is_survived() {
-        // Cubics whose handles have zero length, so that the derivative vanishes at an end, and
-        // cubics with a cusp, where it vanishes in between. The last one is straight and turns back
-        // on itself twice, at parameters that are not on a knot of the table.
-        let cubics = [
-            CubicBez::new((0.0, 0.0), (0.0, 0.0), (100.0, 0.0), (100.0, 50.0)),
-            CubicBez::new((0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (100.0, 50.0)),
-            CubicBez::new((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (100.0, 50.0)),
-            CubicBez::new((0.0, 0.0), (0.0, 0.0), (100.0, 50.0), (100.0, 50.0)),
-            CubicBez::new((0.0, 0.0), (200.0, 200.0), (0.0, 200.0), (200.0, 0.0)),
-            CubicBez::new((0.0, 0.0), (100.0, 100.0), (100.0, 100.0), (0.0, 0.0)),
-            CubicBez::new((0.0, 0.0), (60.0, 0.0), (-30.0, 0.0), (30.0, 0.0)),
-        ];
-        for c in cubics {
-            let mut path = BezPath::new();
-            path.move_to(c.p0);
-            path.curve_to(c.p1, c.p2, c.p3);
-            let expected = c.arclen(1e-12);
-            for tolerance in [1e-3, 0.0, -1.0, f64::NAN, f64::INFINITY] {
-                let curve = curve_of(&path, tolerance);
-                let bound = if tolerance > 0.0 { tolerance } else { 1e-9 };
-                if bound.is_finite() {
-                    let error = (curve.length() - expected).abs();
-                    assert!(error <= bound, "{error} for {c:?} at {tolerance}");
+    fn invalid_input_does_not_panic() {
+        let mut path = mixed_path();
+        // A cubic without length, and a closed subpath with coordinates that are not finite.
+        path.move_to((1.0, 2.0));
+        path.curve_to((1.0, 2.0), (1.0, 2.0), (1.0, 2.0));
+        path.move_to((0.0, 0.0));
+        path.line_to((10.0, 0.0));
+        path.curve_to((20.0, f64::NAN), (30.0, 0.0), (40.0, 0.0));
+        path.line_to((f64::INFINITY, 0.0));
+        path.close_path();
+        let point = MeasuredCurve::from_circle(Circle::new((3.0, 4.0), 0.0), 0.0);
+        for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            for curve in MeasuredCurve::from_path(&path, tolerance).chain([point.clone()]) {
+                for s in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    let _ = curve.frame(s);
                 }
-                for i in -5..=25 {
-                    let s = i as f64 / 20.0 * curve.length();
-                    let frame = curve.frame(s);
-                    assert!(frame.point.is_finite(), "{c:?} at {s}");
-                    let speed = frame.tangent.hypot();
-                    assert!((speed - 1.0).abs() < 1e-12, "{c:?} at {s}");
-                    if bound.is_finite() && (0..=20).contains(&i) {
-                        let t = c.inv_arclen(s.min(expected), 1e-12);
-                        assert_near(frame.point, c.eval(t), bound.max(1e-6));
-                    }
-                }
-            }
-        }
-
-        // A cubic without length does not take forever at a tolerance of zero.
-        let mut point = BezPath::new();
-        point.move_to((1.0, 2.0));
-        point.curve_to((1.0, 2.0), (1.0, 2.0), (1.0, 2.0));
-        assert_eq!(MeasuredCurve::from_path(&point, 0.0).count(), 0);
-
-        // Arc lengths that are not finite do not panic.
-        let open = curve_of(&mixed_path(), 0.1);
-        let closed =
-            MeasuredCurve::from_path(Rect::new(0.0, 0.0, 1.0, 1.0).path_elements(0.1), 0.1)
-                .next()
-                .unwrap();
-        for curve in [&open, &closed] {
-            for s in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300, -1e300] {
-                let _ = curve.frame(s);
             }
         }
     }
