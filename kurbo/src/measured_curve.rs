@@ -498,7 +498,6 @@ impl CubicSpan {
     ///
     /// `len` must be the span's total arc length. (Having this as parameter saves indexing into
     /// `self.knots`.)
-    #[inline(always)]
     fn frame(&self, s: f64, len: f64, table: &[ArclenKnot]) -> CurveFrame {
         // Written so that NaN yields the start.
         let u = if !(s > 0.0) {
@@ -545,7 +544,6 @@ impl CubicSpan {
 
 /// The derivative `q` over the parameter range from `t0` to `t1`, as the coefficients
 /// `[d0, d1, d2]` of the polynomial `d0 + d1 x + d2 x^2`, with `x` from -1 to 1.
-#[inline(always)]
 fn deriv_coeffs(q: &QuadBez, t0: f64, t1: f64) -> [Vec2; 3] {
     let mid = 0.5 * (t0 + t1);
     let half = 0.5 * (t1 - t0);
@@ -649,7 +647,6 @@ impl Span {
     ///
     /// `s` should be between `0` and the arc length of the span. `s` may be outside that range by a
     /// rounding error, but the result becomes increasingly inaccurate.
-    #[inline(always)]
     fn frame(&self, s: f64, table: &[ArclenKnot]) -> CurveFrame {
         match self.kind {
             SpanKind::Line { p0, tangent, .. } => CurveFrame {
