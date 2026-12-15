@@ -115,6 +115,9 @@ pub trait ParamCurveFit {
 }
 
 /// A sample point of a curve for fitting.
+///
+/// Note, this type is very similar to [`CurveFrame`][crate::CurveFrame], but these types have
+/// slightly different semantics. See [`CurveFrame`][crate::CurveFrame].
 pub struct CurveFitSample {
     /// A point on the curve at the sample location.
     pub p: Point,

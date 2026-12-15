@@ -300,6 +300,9 @@ impl MeasuredCurve {
 }
 
 /// A point on a curve and the direction of the curve at that point.
+///
+/// Note, this type is very similar to [`CurveFitSample`][crate::CurveFitSample], but `CurveFrame`
+/// has slightly more guarantees. In particular, the tangent here must be unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CurveFrame {
     /// The point on the curve.
