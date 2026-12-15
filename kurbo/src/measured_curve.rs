@@ -379,7 +379,9 @@ struct ArclenKnot {
     u: f64,
     /// The arc length from `u = 0`.
     s: f64,
-    /// The speed, which is the derivative of the arc length.
+    /// The speed at `u`, which is the derivative of the arc length by the parameter.
+    ///
+    /// Equivalently, it's the magnitude of the derivative of the cubic.
     speed: f64,
 }
 
