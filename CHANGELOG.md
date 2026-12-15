@@ -16,10 +16,13 @@ You can find its changes [documented below](#0131-2026-05-13).
 This release has an [MSRV][] of 1.85.
 
 ## Added
+
 - `serde` and `schemars` support for `Axis`. ([#591][] by [@waywardmonkeys][])
 - `offset::offset_cubic_pair`, for the offsets on both sides of a cubic at once. ([#628][] by [@raphlinus][])
+- `MeasuredCurve`, for performant inverse arc length calculations along paths, and transforming points based on that. ([#633][] by [@tomcur][])
 
 ## Changed
+
 - A new algorithm for `offset::offset_cubic`, and so for stroking: 2.8 times as fast on the strokes of the Ghostscript tiger at a tolerance of 1/32, with fewer misses near cusps. ([#628][] by [@raphlinus][], [@tomcur][] and [@LaurenzV][])
 
 ## Fixed
@@ -334,6 +337,7 @@ Note: A changelog was not kept for or before this release
 [#609]: https://github.com/linebender/kurbo/pull/609
 [#625]: https://github.com/linebender/kurbo/pull/625
 [#628]: https://github.com/linebender/kurbo/pull/628
+[#633]: https://github.com/linebender/kurbo/pull/633
 [#634]: https://github.com/linebender/kurbo/pull/634
 
 [Unreleased]: https://github.com/linebender/kurbo/compare/v0.13.1...HEAD
