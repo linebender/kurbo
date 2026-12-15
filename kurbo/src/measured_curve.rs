@@ -614,12 +614,17 @@ fn is_straight(c: &CubicBez) -> bool {
     let chord = c.p3 - c.p0;
     let limit = STRAIGHT_EPSILON * chord.hypot2();
     let (d01, d12, d23) = (c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2);
+    // How far each side of the control polygon advances along the chord (times the chord's length).
+    let (along01, along12, along23) = (d01.dot(chord), d12.dot(chord), d23.dot(chord));
     limit > 0.0
         && d01.cross(chord).abs() <= limit
         && d23.cross(chord).abs() <= limit
-        && d01.dot(chord) >= 0.0
-        && d12.dot(chord) >= 0.0
-        && d23.dot(chord) >= 0.0
+        && along01 >= 0.0
+        && along23 >= 0.0
+        // The middle side may point backwards, as long as there isn't a cusp in the cubic itself.
+        // The velocity of the cubic is a blend of the three sides, so the middle one pointing
+        // backwards doesn't necessarily mean the cubic has a cusp.
+        && (along12 >= 0.0 || along12 * along12 <= along01 * along23)
 }
 
 impl SpanKind {
