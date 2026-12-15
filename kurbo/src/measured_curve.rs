@@ -45,8 +45,8 @@ const ARCLEN_FLOOR: f64 = 1e-12;
 /// point, and `N(s)` the unit normal (`T(s)` rotated by a quarter turn from the x-axis towards
 /// positive y).
 ///
-/// - [`CurveFrame::to_affine`] is the transform that takes the origin to `G(s)` and the x-axis to
-///   the tangent at that point. I.e., it moves a shape at the origin onto the curve.
+/// - [`CurveFrame::to_affine`] is the rigid transform that takes the origin to `G(s)` and the
+///   x-axis to the tangent at that point. I.e., it moves a shape at the origin onto the curve.
 /// - [`CurveFrame::offset`] maps `(s, d) => G(s) + d N(s)`, which bends a shape along the curve.
 ///   Lengths along the curve are preserved (i..e, where `d = 0`), and are otherwise stretched or
 ///   compressed away from it.
@@ -317,7 +317,7 @@ impl CurveFrame {
         self.tangent.turn_90()
     }
 
-    /// The transform that takes the origin to the point and the x-axis to the tangent.
+    /// The rigid transform that takes the origin to the point and the x-axis to the tangent.
     ///
     /// This moves a shape with its own origin onto the curve without distorting it.
     #[inline]
