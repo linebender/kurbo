@@ -606,7 +606,8 @@ fn push_knots(q: &QuadBez, a: f64, b: f64, eps: f64, depth: usize, knots: &mut V
     }
 }
 
-/// Whether `c` is a line.
+/// Whether `c` is a line. `true` for cubics with co-linear control points unless there's an
+/// interior cusp.
 fn is_straight(c: &CubicBez) -> bool {
     // We consider the cubic to be a line if the largest distance of its inner control points to the
     // chord, as a fraction of the length of the chord, is less than or equal to this.
