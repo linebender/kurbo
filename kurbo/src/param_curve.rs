@@ -79,6 +79,10 @@ pub trait ParamCurveDeriv {
 }
 
 /// A parameterized curve that can have its arc length measured.
+///
+/// If you intend to perform many queries, consider using [`MeasuredCurve`](crate::MeasuredCurve),
+/// which is expensive to build but then cheap to query; do note it returns a point and tangent, and
+/// does not return the parameter.
 pub trait ParamCurveArclen: ParamCurve {
     /// The arc length of the curve.
     ///
