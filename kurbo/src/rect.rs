@@ -13,22 +13,30 @@ use crate::{
 #[cfg(not(feature = "std"))]
 use crate::common::FloatFuncs;
 
-/// An axis-aligned rectangle with opposite corners at `(x0, y0)` and `(x1, y1)`.
+/// A rectangle.
 ///
-/// The width is negative when `x1 < x0`, and the height is negative when
-/// `y1 < y0`. Use [`Rect::min_along`] and [`Rect::max_along`] to get the
-/// lesser and greater coordinates along an axis.
+/// The rectangle is axis-aligned, with opposite corners at `(x0, y0)` and
+/// `(x1, y1)`. The width is negative when `x1 < x0`, and the height is
+/// negative when `y1 < y0`.
 #[derive(Clone, Copy, Default, PartialEq)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rect {
-    /// The x coordinate of the first corner.
+    /// The x-coordinate of the rectangle's origin.
+    ///
+    /// This is the left edge if the width is non-negative.
     pub x0: f64,
-    /// The y coordinate of the first corner.
+    /// The y-coordinate of the rectangle's origin.
+    ///
+    /// This is the top edge in y-down spaces if the height is non-negative.
     pub y0: f64,
-    /// The x coordinate of the opposite corner.
+    /// The x-coordinate of the corner opposite the origin.
+    ///
+    /// This is the right edge if the width is non-negative.
     pub x1: f64,
-    /// The y coordinate of the opposite corner.
+    /// The y-coordinate of the corner opposite the origin.
+    ///
+    /// This is the bottom edge in y-down spaces if the height is non-negative.
     pub y1: f64,
 }
 
@@ -36,9 +44,9 @@ impl Rect {
     /// The empty rectangle at the origin.
     pub const ZERO: Rect = Rect::new(0., 0., 0., 0.);
 
-    /// A new rectangle from two opposite corners, preserving their supplied order.
+    /// A new rectangle with origin `(x0, y0)` and opposite corner `(x1, y1)`.
     ///
-    /// Use [`Rect::from_points`] to order the endpoints along each axis.
+    /// The width or height may be negative.
     #[inline(always)]
     pub const fn new(x0: f64, y0: f64, x1: f64, y1: f64) -> Rect {
         Rect { x0, y0, x1, y1 }
