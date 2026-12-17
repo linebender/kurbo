@@ -229,6 +229,23 @@ impl Point {
             Axis::Vertical => self.y = value,
         }
     }
+
+    /// Return a point with its coordinate along `axis` set to `value`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kurbo::{Axis, Point};
+    ///
+    /// let point = Point::new(2.0, 3.0).with_coord(Axis::Vertical, 5.0);
+    /// assert_eq!(point, Point::new(2.0, 5.0));
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const fn with_coord(mut self, axis: Axis, value: f64) -> Point {
+        self.set_coord(axis, value);
+        self
+    }
 }
 
 impl From<(f32, f32)> for Point {

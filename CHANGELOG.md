@@ -18,6 +18,7 @@ This release has an [MSRV][] of 1.85.
 ## Added
 
 - `serde` and `schemars` support for `Axis`. ([#591][] by [@waywardmonkeys][])
+- Axis-aware coordinate helpers on `Point`, `Vec2`, `Size`, and `Rect`. ([#592][] by [@waywardmonkeys][])
 - `offset::offset_cubic_pair`, for the offsets on both sides of a cubic at once. ([#628][] by [@raphlinus][])
 - `MeasuredCurve`, for performant inverse arc length calculations along paths, and transforming points based on that. ([#633][] by [@tomcur][])
 
@@ -333,6 +334,7 @@ Note: A changelog was not kept for or before this release
 [#580]: https://github.com/linebender/kurbo/pull/580
 [#585]: https://github.com/linebender/kurbo/pull/585
 [#591]: https://github.com/linebender/kurbo/pull/591
+[#592]: https://github.com/linebender/kurbo/pull/592
 [#597]: https://github.com/linebender/kurbo/pull/597
 [#609]: https://github.com/linebender/kurbo/pull/609
 [#625]: https://github.com/linebender/kurbo/pull/625
