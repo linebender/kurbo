@@ -8,10 +8,10 @@ Subheadings to categorize changes are `added, changed, deprecated, removed, fixe
 
 # Changelog
 
-The latest published Kurbo release is [0.13.1](#0131-2026-05-13) which was released on 2026-05-13.
-You can find its changes [documented below](#0131-2026-05-13).
+The latest published Kurbo release is [0.13.2](#0132-2026-12-17) which was released on 2026-12-17.
+You can find its changes [documented below](#0132-2026-12-17).
 
-## [Unreleased][]
+## [0.13.2][] (2026-12-17)
 
 This release has an [MSRV][] of 1.85.
 
@@ -340,7 +340,8 @@ Note: A changelog was not kept for or before this release
 [#633]: https://github.com/linebender/kurbo/pull/633
 [#634]: https://github.com/linebender/kurbo/pull/634
 
-[Unreleased]: https://github.com/linebender/kurbo/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/linebender/kurbo/compare/v0.13.2...HEAD
+[0.13.2]: https://github.com/linebender/kurbo/releases/tag/v0.13.2
 [0.13.1]: https://github.com/linebender/kurbo/releases/tag/v0.13.1
 [0.13.0]: https://github.com/linebender/kurbo/releases/tag/v0.13.0
 [0.12.0]: https://github.com/linebender/kurbo/releases/tag/v0.12.0
