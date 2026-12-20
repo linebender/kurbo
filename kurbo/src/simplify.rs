@@ -19,9 +19,8 @@
 //! and moment of any subdivision of the curve, also in constant time, by taking
 //! the difference of two stored prefix sum values, then fixing up the subsegments.
 //!
-//! A current limitation (hoped to be addressed in the future) is that non-regular
-//! cubic segments may have tangents computed incorrectly. This can easily happen,
-//! for example when setting a control point equal to an endpoint.
+//! A current limitation (hoped to be addressed in the future) is that the tangent is
+//! computed incorrectly where the derivative is zero in the interior of a segment.
 //!
 //! In addition, this method does not report corners (adjoining segments where the
 //! tangents are not continuous). It is not clear whether it's best to handle such
@@ -207,7 +206,22 @@ impl ParamCurveFit for SimplifyBezPath {
         }
         let c = self.0[i].c;
         let p = c.eval(t0);
-        let tangent = c.deriv().eval(t0).to_vec2();
+        let mut tangent = c.deriv().eval(t0).to_vec2();
+        if tangent == Vec2::ZERO {
+            // The derivative can be zero. That's particularly problematic for us at endpoints,
+            // where it happens when adjacent control points are coincident. The curve still has a
+            // well-defined tangent there: the limit of the direction of the derivative. That's the
+            // the direction to the next non-coincident control point. Note that the tangent
+            // direction then is continuous, but the magnitude is not.
+            //
+            // This is proportional to the first non-zero of the second or third derivatives.
+            let first_nonzero = |a: Vec2, b: Vec2| if a != Vec2::ZERO { a } else { b };
+            if t0 == 0.0 {
+                tangent = first_nonzero(c.p2 - c.p0, c.p3 - c.p0);
+            } else if t0 == 1.0 {
+                tangent = first_nonzero(c.p3 - c.p1, c.p3 - c.p0);
+            }
+        }
         CurveFitSample { p, tangent }
     }
 
@@ -378,9 +392,18 @@ impl SimplifyOptions {
 
 #[cfg(test)]
 mod tests {
-    use crate::BezPath;
+    use crate::{Affine, BezPath, CubicBez, Line, ParamCurveFit, PathSeg, Point, QuadBez, Vec2};
 
     use super::{SimplifyBezPath, SimplifyOptions, simplify_bezpath};
+
+    /// Assert that `a` points in the same direction as `b`.
+    #[track_caller]
+    fn assert_same_direction(a: Vec2, b: Vec2) {
+        assert!(
+            a.dot(b) > 0.0 && a.cross(b).abs() <= 1e-9 * a.hypot() * b.hypot(),
+            "{a:?} does not point in the direction of {b:?}"
+        );
+    }
 
     #[test]
     fn simplify_lines_corner() {
@@ -424,5 +447,39 @@ mod tests {
         path.close_path();
         let fit = crate::fit_to_bezpath_opt(&SimplifyBezPath::new(&path), 2.0);
         assert!(!fit.is_empty());
+    }
+
+    /// A segment with a control point on one of its endpoints has a zero derivative at
+    /// that endpoint, but it still has a tangent there. See #605.
+    #[test]
+    fn tangent_at_segment_boundaries() {
+        let o = Point::new(0., 0.);
+        let x = Point::new(100., 0.);
+        let xy = Point::new(100., 100.);
+        // Segments, with the directions they start and end in.
+        let cases = [
+            (PathSeg::Line(Line::new(o, xy)), xy - o, xy - o),
+            (PathSeg::Quad(QuadBez::new(o, o, xy)), xy - o, xy - o),
+            (PathSeg::Quad(QuadBez::new(o, xy, xy)), xy - o, xy - o),
+            // A line as a cubic.
+            (PathSeg::Cubic(CubicBez::new(o, o, xy, xy)), xy - o, xy - o),
+            // One control point on an endpoint.
+            (PathSeg::Cubic(CubicBez::new(o, o, x, xy)), x - o, xy - x),
+            (PathSeg::Cubic(CubicBez::new(o, x, xy, xy)), x - o, xy - x),
+            // Both control points on an endpoint.
+            (PathSeg::Cubic(CubicBez::new(o, o, o, xy)), xy - o, xy - o),
+            (PathSeg::Cubic(CubicBez::new(o, xy, xy, xy)), xy - o, xy - o),
+        ];
+        // The direction of a tangent does not depend on the size of the segment.
+        for scale in [1.0, 1e-9] {
+            for (seg, start, end) in cases {
+                let seg = Affine::scale(scale) * seg;
+                let path = BezPath::from_path_segments([seg].into_iter());
+                let source = SimplifyBezPath::new(&path);
+                // Each end is sampled from inside the segment, as the fitter does.
+                assert_same_direction(source.sample_pt_tangent(0.0, 1.0).tangent, start);
+                assert_same_direction(source.sample_pt_tangent(1.0, -1.0).tangent, end);
+            }
+        }
     }
 }
