@@ -893,6 +893,13 @@ fn arclen_rec(c: &CubicBez, accuracy: f64, depth: usize) -> f64 {
     let dm1 = 0.5 * (dd2 + dd1); // second derivative at midpoint
     let dm2 = 0.25 * (dd2 - dd1); // 0.5 * (third derivative at midpoint)
 
+    // The capped error estimate is bounded by the chord excess times this limit
+    // when the excess is nonnegative.
+    const GAUSS8_ERROR_LIMIT: f64 = 3e-2;
+    if GAUSS8_ERROR_LIMIT * lp_lc < accuracy && lp_lc >= 0.0 {
+        return arclen_quadrature_core(GAUSS_LEGENDRE_COEFFS_8_HALF, dm, dm1, dm2);
+    }
+
     let est = GAUSS_LEGENDRE_COEFFS_8
         .iter()
         .map(|&(wi, xi)| {
@@ -903,7 +910,7 @@ fn arclen_rec(c: &CubicBez, accuracy: f64, depth: usize) -> f64 {
             }
         })
         .sum::<f64>();
-    let est_gauss8_error = (est.powi(3) * 2.5e-6).min(3e-2) * lp_lc;
+    let est_gauss8_error = (est.powi(3) * 2.5e-6).min(GAUSS8_ERROR_LIMIT) * lp_lc;
     if est_gauss8_error < accuracy {
         return arclen_quadrature_core(GAUSS_LEGENDRE_COEFFS_8_HALF, dm, dm1, dm2);
     }
@@ -999,8 +1006,22 @@ impl ParamCurveExtrema for CubicBez {
         fn one_coord(result: &mut ArrayVec<f64, MAX_EXTREMA>, d0: f64, d1: f64, d2: f64) {
             let a = d0 - 2.0 * d1 + d2;
             let b = 2.0 * (d1 - d0);
-            let c = d0;
-            let roots = solve_quadratic(c, b, a);
+            if d0 == 0.0 {
+                // One root is zero. The quadratic solver's other root is
+                // -b/a when the square of the normalized linear term is
+                // normal: rounding the square then taking its square root
+                // recovers that term's magnitude exactly.
+                let t = -(b * a.recip());
+                if !(t > 0.0 && t < 1.0) {
+                    return;
+                }
+                if t >= 1e-150 {
+                    result.push(t);
+                    return;
+                }
+                // Preserve the solver's behavior for subnormal squares.
+            }
+            let roots = solve_quadratic(d0, b, a);
             for &t in &roots {
                 if t > 0.0 && t < 1.0 {
                     result.push(t);
