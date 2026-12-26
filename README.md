@@ -7,8 +7,8 @@
 [![Linebender Zulip, #kurbo channel](https://img.shields.io/badge/Linebender-%23kurbo-blue?logo=Zulip)](https://xi.zulipchat.com/#narrow/channel/260979-kurbo)
 [![dependency status](https://deps.rs/repo/github/linebender/kurbo/status.svg)](https://deps.rs/repo/github/linebender/kurbo)
 [![Apache 2.0 or MIT license.](https://img.shields.io/badge/license-Apache--2.0_OR_MIT-blue.svg)](#license)
-[![Build status](https://github.com/linebender/kurbo/workflows/CI/badge.svg)](https://github.com/linebender/kurbo/actions)
-[![Crates.io](https://img.shields.io/crates/v/kurbo.svg)](https://crates.io/crates/kurbo)
+[![Build status](https://github.com/linebender/kurbo/actions/workflows/ci.yml/badge.svg)](https://github.com/linebender/kurbo/actions)
+[![crates.io](https://img.shields.io/crates/v/kurbo.svg)](https://crates.io/crates/kurbo)
 [![Docs](https://docs.rs/kurbo/badge.svg)](https://docs.rs/kurbo)
 
 </div>
@@ -73,8 +73,8 @@ All public content can be read without logging in.
 
 Licensed under either of
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/license/mit>)
 
 at your option.
 
@@ -85,10 +85,9 @@ Please feel free to add your name to the [AUTHORS] file in any substantive pull 
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be licensed as above, without any additional terms or conditions.
 
-[Rust Code of Conduct]: https://www.rust-lang.org/policies/code-of-conduct
+[Rust code of conduct]: https://rust-lang.org/policies/code-of-conduct/
 [lyon_geom]: https://crates.io/crates/lyon_geom
 [flo_curves]: https://crates.io/crates/flo_curves
 [vek]: https://crates.io/crates/vek
 [A Primer on Bézier Curves]: https://pomax.github.io/bezierinfo/
 [AUTHORS]: ./AUTHORS
-[CHANGELOG.md]: ./CHANGELOG.md
